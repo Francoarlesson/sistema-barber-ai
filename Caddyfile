@@ -1,0 +1,4 @@
+{$BARBER_DOMAIN:localhost} {
+    encode gzip
+    reverse_proxy barber-api:8001
+}

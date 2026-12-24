@@ -9,3 +9,5 @@ pydantic
 google-genai
 httpx
 redis
+apscheduler
+tzdata

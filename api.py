@@ -14,13 +14,18 @@ import agenda_service
 from agenda_service import ErroAgenda
 from auth import criar_token, exigir_perfis, gerar_hash_senha, get_usuario_atual, verificar_senha
 from database import get_db, init_db
+from lembretes_service import iniciar_agendador_lembretes, parar_agendador_lembretes
 from models import Barbearia, Barbeiro, EXPEDIENTE_PADRAO, Servico, Usuario
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    iniciar_agendador_lembretes()
+    try:
+        yield
+    finally:
+        parar_agendador_lembretes()
 
 
 app = FastAPI(title="Sistema Barber AI", version="0.2.0", lifespan=lifespan)
@@ -529,3 +534,6 @@ app.include_router(whatsapp_router)
 
 from relatorios_routes import router as relatorios_router
 app.include_router(relatorios_router)
+
+from lembretes_routes import router as lembretes_router
+app.include_router(lembretes_router)

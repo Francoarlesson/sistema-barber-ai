@@ -1,0 +1,76 @@
+services:
+  barber-postgres:
+    image: postgres:16-alpine
+    container_name: barber-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-barber_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-barber_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: America/Sao_Paulo
+    volumes:
+      - barber_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-barber_user} -d ${POSTGRES_DB:-barber_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - barber-net
+
+  barber-redis:
+    image: redis:7-alpine
+    container_name: barber-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - barber_redis:/data
+    networks:
+      - barber-net
+
+  barber-api:
+    build: .
+    container_name: barber-api
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    depends_on:
+      barber-postgres:
+        condition: service_healthy
+      barber-redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - barber-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: barber-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      BARBER_DOMAIN: ${BARBER_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - barber-api
+    networks:
+      - barber-net
+
+volumes:
+  barber_pgdata:
+  barber_redis:
+  caddy_data:
+  caddy_config:
+
+networks:
+  barber-net:
+    driver: bridge
