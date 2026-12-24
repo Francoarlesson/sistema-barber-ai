@@ -1,0 +1,729 @@
+const state = {
+  token: localStorage.getItem("barber_token") || null,
+  usuario: null,
+  barbeariaId: null,
+  barbearias: [],
+  barbeiros: [],
+  servicos: [],
+  filtroBarbeiroId: null,
+  dataAtual: hojeLocalISO(),
+  slotSelecionado: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function hojeLocalISO() {
+  const d = new Date();
+  const ano = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, "0");
+  const dia = String(d.getDate()).padStart(2, "0");
+  return `${ano}-${mes}-${dia}`;
+}
+
+function somarDiasISO(iso, delta) {
+  const [a, m, d] = iso.split("-").map(Number);
+  const dt = new Date(a, m - 1, d + delta);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function formatarMoeda(valor) {
+  return Number(valor || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function linkWhatsApp(tel) {
+  const dig = String(tel || "").replace(/\D+/g, "");
+  if (!dig) return null;
+  const completo = dig.length <= 11 ? `55${dig}` : dig;
+  return `https://wa.me/${completo}`;
+}
+
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.toggle("error", isError);
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3400);
+}
+
+async function apiFetch(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (state.token) {
+    headers["Authorization"] = `Bearer ${state.token}`;
+  }
+
+  let url = path;
+  let bodyObj = options.body ? { ...options.body } : null;
+
+  const precisaBarbearia =
+    state.usuario?.perfil === "superadmin" &&
+    state.barbeariaId &&
+    !path.startsWith("/auth") &&
+    !path.startsWith("/barbearias");
+
+  if (precisaBarbearia) {
+    if (method === "GET" || method === "DELETE") {
+      const sep = url.includes("?") ? "&" : "?";
+      url = `${url}${sep}barbearia_id=${state.barbeariaId}`;
+    } else if (bodyObj && bodyObj.barbearia_id == null) {
+      bodyObj.barbearia_id = Number(state.barbeariaId);
+    }
+  }
+
+  const resp = await fetch(url, {
+    method,
+    headers,
+    body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+  });
+
+  if (resp.status === 401 && !path.startsWith("/auth/login")) {
+    fazerLogout();
+    throw new Error("Sessão expirada. Faça login novamente.");
+  }
+  if (resp.status === 204) return null;
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.detail || `Erro HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+// ---------- AUTH & INICIALIZAÇÃO ----------
+async function iniciarSessao() {
+  if (!state.token) {
+    mostrarLogin();
+    return;
+  }
+  try {
+    state.usuario = await apiFetch("/auth/me");
+    await carregarAmbienteAutenticado();
+  } catch {
+    fazerLogout();
+  }
+}
+
+function mostrarLogin() {
+  $("login-screen").classList.remove("hidden");
+  $("app-shell").classList.add("hidden");
+}
+
+function fazerLogout() {
+  localStorage.removeItem("barber_token");
+  state.token = null;
+  state.usuario = null;
+  state.barbeariaId = null;
+  mostrarLogin();
+}
+
+async function carregarAmbienteAutenticado() {
+  $("login-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+
+  const u = state.usuario;
+  $("topbar-user").textContent = `${u.nome} • ${u.perfil.toUpperCase()}`;
+
+  const podeGerir = u.perfil === "dono" || u.perfil === "superadmin";
+  $("nav-item-gestao").classList.toggle("hidden", !podeGerir);
+  $("card-superadmin-barbearias").classList.toggle("hidden", u.perfil !== "superadmin");
+
+  if (u.perfil === "superadmin") {
+    state.barbearias = await apiFetch("/barbearias");
+    const sel = $("superadmin-barbearia-select");
+    sel.innerHTML = state.barbearias
+      .map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`)
+      .join("");
+    sel.classList.remove("hidden");
+    state.barbeariaId = state.barbearias[0]?.id || null;
+  } else {
+    $("superadmin-barbearia-select").classList.add("hidden");
+    state.barbeariaId = u.barbearia_id;
+  }
+
+  state.filtroBarbeiroId = u.perfil === "barbeiro" ? u.barbeiro_id : null;
+  $("agenda-data").value = state.dataAtual;
+  $("bl-data").value = state.dataAtual;
+
+  await recarregarCatalogos();
+  await carregarAgenda();
+}
+
+async function recarregarCatalogos() {
+  const [barbeiros, servicos] = await Promise.all([
+    apiFetch("/barbeiros"),
+    apiFetch("/servicos"),
+  ]);
+  state.barbeiros = barbeiros;
+  state.servicos = servicos;
+
+  renderFiltroBarbeiros();
+  renderSelectsOperacionais();
+  renderListasGestao();
+}
+
+function renderFiltroBarbeiros() {
+  const container = $("filtro-barbeiros");
+  const chips = [
+    `<button class="chip ${state.filtroBarbeiroId === null ? "active" : ""}" data-barbeiro="">Todos</button>`,
+    ...state.barbeiros.map(
+      (b) =>
+        `<button class="chip ${state.filtroBarbeiroId === b.id ? "active" : ""}" data-barbeiro="${b.id}">${esc(b.nome)}</button>`
+    ),
+  ];
+  container.innerHTML = chips.join("");
+  container.querySelectorAll(".chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.filtroBarbeiroId = btn.dataset.barbeiro ? Number(btn.dataset.barbeiro) : null;
+      renderFiltroBarbeiros();
+      carregarAgenda();
+    });
+  });
+}
+
+function renderSelectsOperacionais() {
+  const optsServicos = state.servicos
+    .map((s) => `<option value="${s.id}">${esc(s.nome)} (${s.duracao_minutos}min • ${formatarMoeda(s.preco)})</option>`)
+    .join("");
+  $("ag-servico").innerHTML = optsServicos || `<option value="">Cadastre um serviço</option>`;
+
+  const optsBarbeiros = state.barbeiros
+    .map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`)
+    .join("");
+  $("ag-barbeiro").innerHTML = optsBarbeiros || `<option value="">Cadastre um barbeiro</option>`;
+
+  const blSelect = $("bl-barbeiro");
+  if (state.usuario?.perfil === "barbeiro") {
+    const proprio = state.barbeiros.find((b) => b.id === state.usuario.barbeiro_id);
+    blSelect.innerHTML = proprio ? `<option value="${proprio.id}">${esc(proprio.nome)}</option>` : "";
+    blSelect.disabled = true;
+  } else {
+    blSelect.disabled = false;
+    blSelect.innerHTML = optsBarbeiros;
+  }
+}
+
+// ---------- AGENDA ----------
+async function carregarAgenda() {
+  const data = state.dataAtual;
+  const qBarb = state.filtroBarbeiroId ? `&barbeiro_id=${state.filtroBarbeiroId}` : "";
+
+  try {
+    const [agenda, bloqueios] = await Promise.all([
+      apiFetch(`/agendamentos?data=${data}${qBarb}`),
+      apiFetch(`/bloqueios?data=${data}${qBarb}`),
+    ]);
+
+    const r = agenda.resumo;
+    $("kpi-confirmados").textContent = r.confirmados;
+    $("kpi-concluidos").textContent = r.concluidos;
+    $("kpi-previsto").textContent = formatarMoeda(r.faturamento_previsto);
+    $("kpi-faturado").textContent = formatarMoeda(r.faturamento_concluido);
+
+    renderListaAgendamentos(agenda.itens);
+    renderBloqueiosResumo(bloqueios);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function renderListaAgendamentos(itens) {
+  const el = $("lista-agendamentos");
+  if (!itens.length) {
+    el.innerHTML = `<div class="empty-state">Nenhum agendamento para esta data.<br/>Toque em <strong>+ Novo Encaixe</strong> para registrar um cliente.</div>`;
+    return;
+  }
+
+  el.innerHTML = itens
+    .map((ag) => {
+      const wa = linkWhatsApp(ag.cliente_telefone);
+      const telHtml = wa
+        ? ` • <a class="wa-link" href="${wa}" target="_blank" rel="noopener">WhatsApp</a>`
+        : "";
+
+      const podeAlterar =
+        state.usuario.perfil !== "barbeiro" || state.usuario.barbeiro_id === ag.barbeiro_id;
+
+      let botoes = "";
+      if (podeAlterar && ag.status === "confirmado") {
+        botoes = `
+          <div class="ag-actions">
+            <button class="btn btn-ok btn-sm" onclick="alterarStatus(${ag.id}, 'concluido')">✓ Concluir</button>
+            <button class="btn btn-warn btn-sm" onclick="alterarStatus(${ag.id}, 'faltou')">Faltou</button>
+            <button class="btn btn-danger btn-sm" onclick="alterarStatus(${ag.id}, 'cancelado')">Cancelar</button>
+          </div>`;
+      } else if (podeAlterar && ag.status !== "confirmado") {
+        botoes = `
+          <div class="ag-actions">
+            <button class="btn btn-ghost btn-sm" onclick="alterarStatus(${ag.id}, 'confirmado')">↺ Reabrir</button>
+          </div>`;
+      }
+
+      return `
+        <article class="ag-card status-${esc(ag.status)}">
+          <div class="ag-top">
+            <div>
+              <div class="ag-time">${esc(ag.hora_inicio)} – ${esc(ag.hora_fim)}</div>
+              <div class="ag-client">${esc(ag.cliente_nome)}</div>
+              <div class="ag-meta">
+                ${esc(ag.servico_nome)} • ${formatarMoeda(ag.preco_cobrado)} • ${esc(ag.barbeiro_nome)}${telHtml}
+              </div>
+              ${ag.observacoes ? `<div class="ag-meta">Obs.: ${esc(ag.observacoes)}</div>` : ""}
+            </div>
+            <div class="badges-row">
+              <span class="badge badge-${esc(ag.origem)}">${esc(ag.origem)}</span>
+              <span class="badge badge-${esc(ag.status)}">${esc(ag.status)}</span>
+            </div>
+          </div>
+          ${botoes}
+        </article>`;
+    })
+    .join("");
+}
+
+function renderBloqueiosResumo(bloqueios) {
+  const sec = $("secao-bloqueios-dia");
+  const el = $("lista-bloqueios-resumo");
+  if (!bloqueios.length) {
+    sec.classList.add("hidden");
+    return;
+  }
+  sec.classList.remove("hidden");
+  el.innerHTML = bloqueios.map(cardBloqueioHTML).join("");
+}
+
+function cardBloqueioHTML(bl) {
+  const podeRemover =
+    state.usuario.perfil !== "barbeiro" || state.usuario.barbeiro_id === bl.barbeiro_id;
+  return `
+    <div class="mini-item">
+      <div>
+        <strong>⛔ ${esc(bl.hora_inicio)} – ${esc(bl.hora_fim)}</strong> • ${esc(bl.barbeiro_nome)}
+        <div class="muted">${esc(bl.motivo || "Horário bloqueado")}</div>
+      </div>
+      ${podeRemover ? `<button class="btn btn-danger btn-sm" onclick="deletarBloqueio(${bl.id})">Remover</button>` : ""}
+    </div>`;
+}
+
+window.alterarStatus = async (id, novoStatus) => {
+  try {
+    await apiFetch(`/agendamentos/${id}/status`, {
+      method: "PATCH",
+      body: { status: novoStatus },
+    });
+    showToast(`Status atualizado para "${novoStatus}".`);
+    await carregarAgenda();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+window.deletarBloqueio = async (id) => {
+  try {
+    await apiFetch(`/bloqueios/${id}`, { method: "DELETE" });
+    showToast("Bloqueio removido.");
+    await Promise.all([carregarAgenda(), carregarBloqueiosAba()]);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+// ---------- MODAL NOVO AGENDAMENTO ----------
+async function abrirModalAgendamento(clientePrefill = null) {
+  $("ag-error").classList.add("hidden");
+  $("ag-data").value = state.dataAtual;
+  $("ag-fora-expediente").checked = false;
+  $("ag-hora-manual-box").classList.add("hidden");
+  $("ag-obs").value = "";
+  $("ag-cliente-nome").value = clientePrefill?.nome || "";
+  $("ag-cliente-telefone").value = clientePrefill?.telefone || "";
+
+  if (state.filtroBarbeiroId) {
+    $("ag-barbeiro").value = String(state.filtroBarbeiroId);
+  }
+
+  $("modal-agendamento").classList.remove("hidden");
+  await carregarSlotsDisponiveis();
+}
+
+function fecharModalAgendamento() {
+  $("modal-agendamento").classList.add("hidden");
+}
+
+async function carregarSlotsDisponiveis() {
+  const slotsBox = $("ag-slots");
+  state.slotSelecionado = null;
+
+  const data = $("ag-data").value;
+  const servicoId = $("ag-servico").value;
+  const barbeiroId = $("ag-barbeiro").value;
+  if (!data || !servicoId || !barbeiroId) {
+    slotsBox.innerHTML = `<span class="muted">Selecione serviço, barbeiro e data.</span>`;
+    return;
+  }
+
+  slotsBox.innerHTML = `<span class="muted">Calculando horários...</span>`;
+  try {
+    const resp = await apiFetch(
+      `/disponibilidade?data=${data}&servico_id=${servicoId}&barbeiro_id=${barbeiroId}`
+    );
+    const info = resp.barbeiros[0];
+    if (!info || !info.atende_no_dia) {
+      slotsBox.innerHTML = `<span class="muted">Barbeiro sem expediente neste dia. Marque "Encaixe manual" para forçar.</span>`;
+      return;
+    }
+    if (!info.horarios.length) {
+      slotsBox.innerHTML = `<span class="muted">Sem horários livres neste dia.</span>`;
+      return;
+    }
+
+    slotsBox.innerHTML = info.horarios
+      .map(
+        (h) =>
+          `<button type="button" class="slot-btn" data-inicio="${esc(h.inicio_em)}">${esc(h.hora)}</button>`
+      )
+      .join("");
+
+    slotsBox.querySelectorAll(".slot-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        slotsBox.querySelectorAll(".slot-btn").forEach((b) => b.classList.remove("selected"));
+        btn.classList.add("selected");
+        state.slotSelecionado = btn.dataset.inicio;
+      });
+    });
+  } catch (err) {
+    slotsBox.innerHTML = `<span class="muted">${esc(err.message)}</span>`;
+  }
+}
+
+// ---------- BLOQUEIOS ABA ----------
+async function carregarBloqueiosAba() {
+  const data = $("bl-data").value || state.dataAtual;
+  try {
+    const bloqueios = await apiFetch(`/bloqueios?data=${data}`);
+    const el = $("lista-bloqueios-aba");
+    el.innerHTML = bloqueios.length
+      ? bloqueios.map(cardBloqueioHTML).join("")
+      : `<div class="empty-state">Nenhum bloqueio registrado para ${esc(data)}.</div>`;
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+// ---------- CLIENTES ABA ----------
+async function carregarClientes(busca = "") {
+  try {
+    const q = busca ? `?busca=${encodeURIComponent(busca)}` : "";
+    const clientes = await apiFetch(`/clientes${q}`);
+    const el = $("lista-clientes");
+    if (!clientes.length) {
+      el.innerHTML = `<div class="empty-state">Nenhum cliente encontrado.</div>`;
+      return;
+    }
+    el.innerHTML = clientes
+      .map((c) => {
+        const wa = linkWhatsApp(c.telefone);
+        return `
+          <div class="mini-item">
+            <div>
+              <strong>${esc(c.nome)}</strong>
+              <div class="muted">
+                ${esc(c.telefone || "Sem telefone")}
+                ${wa ? ` • <a class="wa-link" href="${wa}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
+              </div>
+              ${c.observacoes ? `<div class="muted">${esc(c.observacoes)}</div>` : ""}
+            </div>
+            <button class="btn btn-primary btn-sm" onclick='agendarParaCliente(${JSON.stringify({ nome: c.nome, telefone: c.telefone || "" })})'>Agendar</button>
+          </div>`;
+      })
+      .join("");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+window.agendarParaCliente = (cliente) => {
+  abrirModalAgendamento(cliente);
+};
+
+// ---------- GESTÃO ABA ----------
+function renderListasGestao() {
+  $("lista-servicos-gestao").innerHTML = state.servicos
+    .map(
+      (s) => `
+      <div class="mini-item">
+        <span><strong>${esc(s.nome)}</strong> • ${s.duracao_minutos} min</span>
+        <strong class="text-amber">${formatarMoeda(s.preco)}</strong>
+      </div>`
+    )
+    .join("");
+
+  $("lista-barbeiros-gestao").innerHTML = state.barbeiros
+    .map(
+      (b) => `
+      <div class="mini-item">
+        <div>
+          <strong>${esc(b.nome)}</strong>
+          <div class="muted">${esc(b.especialidade || "Barbeiro")}</div>
+        </div>
+        <span class="muted">${esc(b.telefone || "")}</span>
+      </div>`
+    )
+    .join("");
+}
+
+// ---------- NAVEGAÇÃO ENTRE ABAS ----------
+function trocarAba(tabName) {
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+  document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
+  $(`tab-${tabName}`).classList.add("active");
+  document.querySelector(`.nav-item[data-tab="${tabName}"]`)?.classList.add("active");
+
+  if (tabName === "agenda") carregarAgenda();
+  if (tabName === "bloqueios") carregarBloqueiosAba();
+  if (tabName === "clientes") carregarClientes($("busca-clientes").value);
+}
+
+// ---------- LISTENERS ----------
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("login-error").classList.add("hidden");
+  try {
+    const resp = await apiFetch("/auth/login", {
+      method: "POST",
+      body: {
+        email: $("login-email").value.trim(),
+        senha: $("login-senha").value,
+      },
+    });
+    state.token = resp.access_token;
+    state.usuario = resp.usuario;
+    localStorage.setItem("barber_token", state.token);
+    await carregarAmbienteAutenticado();
+  } catch (err) {
+    $("login-error").textContent = err.message;
+    $("login-error").classList.remove("hidden");
+  }
+});
+
+$("btn-logout").addEventListener("click", fazerLogout);
+
+$("superadmin-barbearia-select").addEventListener("change", async (e) => {
+  state.barbeariaId = Number(e.target.value);
+  state.filtroBarbeiroId = null;
+  await recarregarCatalogos();
+  await carregarAgenda();
+});
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => trocarAba(btn.dataset.tab));
+});
+
+$("agenda-data").addEventListener("change", (e) => {
+  state.dataAtual = e.target.value;
+  $("bl-data").value = state.dataAtual;
+  carregarAgenda();
+});
+$("btn-dia-anterior").addEventListener("click", () => {
+  state.dataAtual = somarDiasISO(state.dataAtual, -1);
+  $("agenda-data").value = state.dataAtual;
+  carregarAgenda();
+});
+$("btn-dia-proximo").addEventListener("click", () => {
+  state.dataAtual = somarDiasISO(state.dataAtual, 1);
+  $("agenda-data").value = state.dataAtual;
+  carregarAgenda();
+});
+$("btn-dia-hoje").addEventListener("click", () => {
+  state.dataAtual = hojeLocalISO();
+  $("agenda-data").value = state.dataAtual;
+  carregarAgenda();
+});
+$("btn-atualizar-agenda").addEventListener("click", carregarAgenda);
+
+$("btn-abrir-agendamento").addEventListener("click", () => abrirModalAgendamento());
+$("btn-fechar-modal").addEventListener("click", fecharModalAgendamento);
+$("btn-cancelar-modal").addEventListener("click", fecharModalAgendamento);
+
+["ag-servico", "ag-barbeiro", "ag-data"].forEach((id) => {
+  $(id).addEventListener("change", carregarSlotsDisponiveis);
+});
+
+$("ag-fora-expediente").addEventListener("change", (e) => {
+  $("ag-hora-manual-box").classList.toggle("hidden", !e.target.checked);
+});
+
+$("form-agendamento").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("ag-error").classList.add("hidden");
+
+  const manual = $("ag-fora-expediente").checked;
+  let inicioEm = state.slotSelecionado;
+  if (manual) {
+    const hora = $("ag-hora-manual").value;
+    if (!hora) {
+      $("ag-error").textContent = "Informe o horário manual para o encaixe.";
+      $("ag-error").classList.remove("hidden");
+      return;
+    }
+    inicioEm = `${$("ag-data").value}T${hora}:00`;
+  }
+
+  if (!inicioEm) {
+    $("ag-error").textContent = "Selecione um horário disponível antes de confirmar.";
+    $("ag-error").classList.remove("hidden");
+    return;
+  }
+
+  try {
+    await apiFetch("/agendamentos", {
+      method: "POST",
+      body: {
+        barbeiro_id: Number($("ag-barbeiro").value),
+        servico_id: Number($("ag-servico").value),
+        inicio_em: inicioEm,
+        origem: "balcao",
+        cliente_nome: $("ag-cliente-nome").value.trim(),
+        cliente_telefone: $("ag-cliente-telefone").value.trim() || null,
+        observacoes: $("ag-obs").value.trim() || null,
+        ignorar_expediente: manual,
+      },
+    });
+    fecharModalAgendamento();
+    state.dataAtual = $("ag-data").value;
+    $("agenda-data").value = state.dataAtual;
+    showToast("Agendamento confirmado na agenda!");
+    await carregarAgenda();
+  } catch (err) {
+    $("ag-error").textContent = err.message;
+    $("ag-error").classList.remove("hidden");
+  }
+});
+
+$("bl-data").addEventListener("change", carregarBloqueiosAba);
+$("form-bloqueio").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = $("bl-data").value;
+  try {
+    await apiFetch("/bloqueios", {
+      method: "POST",
+      body: {
+        barbeiro_id: Number($("bl-barbeiro").value),
+        inicio_em: `${data}T${$("bl-inicio").value}:00`,
+        fim_em: `${data}T${$("bl-fim").value}:00`,
+        motivo: $("bl-motivo").value.trim() || null,
+      },
+    });
+    $("bl-motivo").value = "";
+    showToast("Bloqueio salvo com sucesso.");
+    await Promise.all([carregarBloqueiosAba(), carregarAgenda()]);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+let buscaTimer = null;
+$("busca-clientes").addEventListener("input", (e) => {
+  clearTimeout(buscaTimer);
+  buscaTimer = setTimeout(() => carregarClientes(e.target.value), 250);
+});
+
+$("btn-toggle-novo-cliente").addEventListener("click", () => {
+  $("card-novo-cliente").classList.toggle("hidden");
+});
+$("btn-cancelar-cliente").addEventListener("click", () => {
+  $("card-novo-cliente").classList.add("hidden");
+});
+
+$("form-cliente").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/clientes", {
+      method: "POST",
+      body: {
+        nome: $("cli-nome").value.trim(),
+        telefone: $("cli-telefone").value.trim() || null,
+        observacoes: $("cli-obs").value.trim() || null,
+      },
+    });
+    e.target.reset();
+    $("card-novo-cliente").classList.add("hidden");
+    showToast("Cliente cadastrado.");
+    await carregarClientes($("busca-clientes").value);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("form-servico").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/servicos", {
+      method: "POST",
+      body: {
+        nome: $("srv-nome").value.trim(),
+        duracao_minutos: Number($("srv-duracao").value),
+        preco: Number($("srv-preco").value),
+      },
+    });
+    e.target.reset();
+    $("srv-duracao").value = "30";
+    showToast("Serviço adicionado.");
+    await recarregarCatalogos();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("form-barbeiro").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/barbeiros", {
+      method: "POST",
+      body: {
+        nome: $("brb-nome").value.trim(),
+        telefone: $("brb-telefone").value.trim() || null,
+        especialidade: $("brb-especialidade").value.trim() || null,
+      },
+    });
+    e.target.reset();
+    showToast("Barbeiro adicionado.");
+    await recarregarCatalogos();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("form-barbearia").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/barbearias", {
+      method: "POST",
+      body: {
+        nome: $("bb-nome").value.trim(),
+        slug: $("bb-slug").value.trim().toLowerCase(),
+        telefone: $("bb-telefone").value.trim() || null,
+        endereco: $("bb-endereco").value.trim() || null,
+        dono_nome: $("bb-dono-nome").value.trim(),
+        dono_email: $("bb-dono-email").value.trim(),
+        dono_senha: $("bb-dono-senha").value,
+      },
+    });
+    e.target.reset();
+    showToast("Nova barbearia criada!");
+    await carregarAmbienteAutenticado();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+iniciarSessao();

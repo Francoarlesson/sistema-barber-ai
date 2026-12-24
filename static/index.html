@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#0B1120" />
+  <title>Barber AI — Painel da Barbearia</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TELA DE LOGIN -->
+  <section id="login-screen" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-badge">💈</div>
+      <h1>Barber AI</h1>
+      <p class="subtitle">Painel de Agenda &amp; Balcão</p>
+
+      <form id="login-form" class="form-stack">
+        <div class="field">
+          <label for="login-email">E-mail</label>
+          <input id="login-email" type="email" placeholder="dono@barbeariamodelo.com" required autocomplete="email" />
+        </div>
+        <div class="field">
+          <label for="login-senha">Senha</label>
+          <input id="login-senha" type="password" placeholder="••••••••" required autocomplete="current-password" />
+        </div>
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block">Entrar no Painel</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- APLICATIVO PRINCIPAL -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <span class="logo-dot">💈</span>
+          <div>
+            <strong id="topbar-title">Barber AI</strong>
+            <small id="topbar-user"></small>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <select id="superadmin-barbearia-select" class="select-compact hidden" title="Selecionar barbearia"></select>
+          <button id="btn-logout" class="btn btn-ghost btn-sm" title="Sair">Sair</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- ABA 1: AGENDA DO DIA -->
+      <section id="tab-agenda" class="tab-panel active">
+        <div class="toolbar-row">
+          <div class="date-stepper">
+            <button id="btn-dia-anterior" class="btn btn-icon" aria-label="Dia anterior">‹</button>
+            <input id="agenda-data" type="date" class="date-input" />
+            <button id="btn-dia-hoje" class="btn btn-ghost btn-sm">Hoje</button>
+            <button id="btn-dia-proximo" class="btn btn-icon" aria-label="Próximo dia">›</button>
+          </div>
+
+          <button id="btn-abrir-agendamento" class="btn btn-primary">+ Novo Encaixe</button>
+        </div>
+
+        <div id="filtro-barbeiros" class="chips-row"></div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Confirmados</span>
+            <strong id="kpi-confirmados" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Concluídos</span>
+            <strong id="kpi-concluidos" class="kpi-value text-emerald">0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Previsto</span>
+            <strong id="kpi-previsto" class="kpi-value">R$ 0</strong>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Faturado</span>
+            <strong id="kpi-faturado" class="kpi-value text-amber">R$ 0</strong>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h2>Agenda do Dia</h2>
+          <button id="btn-atualizar-agenda" class="btn btn-ghost btn-sm">↻ Atualizar</button>
+        </div>
+        <div id="lista-agendamentos" class="cards-stack"></div>
+
+        <div id="secao-bloqueios-dia" class="hidden">
+          <div class="section-header mt-24">
+            <h2>Bloqueios do Dia</h2>
+          </div>
+          <div id="lista-bloqueios-resumo" class="cards-stack"></div>
+        </div>
+      </section>
+
+      <!-- ABA 2: BLOQUEIOS -->
+      <section id="tab-bloqueios" class="tab-panel">
+        <div class="card">
+          <h2>Bloquear Horário</h2>
+          <p class="muted">Trave almoço fora de hora, saída antecipada ou folga para o robô não oferecer o horário.</p>
+          <form id="form-bloqueio" class="form-grid mt-16">
+            <div class="field">
+              <label for="bl-barbeiro">Barbeiro</label>
+              <select id="bl-barbeiro" required></select>
+            </div>
+            <div class="field">
+              <label for="bl-data">Data</label>
+              <input id="bl-data" type="date" required />
+            </div>
+            <div class="field">
+              <label for="bl-inicio">Início</label>
+              <input id="bl-inicio" type="time" value="12:00" required />
+            </div>
+            <div class="field">
+              <label for="bl-fim">Fim</label>
+              <input id="bl-fim" type="time" value="13:00" required />
+            </div>
+            <div class="field field-full">
+              <label for="bl-motivo">Motivo (opcional)</label>
+              <input id="bl-motivo" type="text" placeholder="Ex.: Almoço, compromisso, folga" />
+            </div>
+            <div class="field field-full">
+              <button type="submit" class="btn btn-primary">Salvar Bloqueio</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="section-header mt-24">
+          <h2>Bloqueios na Data Selecionada</h2>
+        </div>
+        <div id="lista-bloqueios-aba" class="cards-stack"></div>
+      </section>
+
+      <!-- ABA 3: CLIENTES -->
+      <section id="tab-clientes" class="tab-panel">
+        <div class="toolbar-row">
+          <input id="busca-clientes" type="search" class="search-input" placeholder="Buscar cliente por nome ou telefone..." />
+          <button id="btn-toggle-novo-cliente" class="btn btn-primary">+ Novo Cliente</button>
+        </div>
+
+        <div id="card-novo-cliente" class="card hidden mt-16">
+          <h2>Cadastrar Cliente</h2>
+          <form id="form-cliente" class="form-grid mt-16">
+            <div class="field">
+              <label for="cli-nome">Nome completo</label>
+              <input id="cli-nome" type="text" placeholder="Ex.: Marcos Oliveira" required />
+            </div>
+            <div class="field">
+              <label for="cli-telefone">WhatsApp / Telefone</label>
+              <input id="cli-telefone" type="tel" placeholder="31999998888" />
+            </div>
+            <div class="field field-full">
+              <label for="cli-obs">Observações (opcional)</label>
+              <input id="cli-obs" type="text" placeholder="Ex.: Prefere degradê navalhado" />
+            </div>
+            <div class="field field-full actions-end">
+              <button type="button" id="btn-cancelar-cliente" class="btn btn-ghost">Cancelar</button>
+              <button type="submit" class="btn btn-primary">Salvar Cliente</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="lista-clientes" class="cards-stack mt-16"></div>
+      </section>
+
+      <!-- ABA 4: GESTÃO (DONO / SUPERADMIN) -->
+      <section id="tab-gestao" class="tab-panel">
+        <div class="gestao-grid">
+          <div class="card">
+            <h2>Serviços &amp; Preços</h2>
+            <form id="form-servico" class="form-grid mt-16">
+              <div class="field field-full">
+                <label for="srv-nome">Nome do serviço</label>
+                <input id="srv-nome" type="text" placeholder="Ex.: Corte + Barba + Sobrancelha" required />
+              </div>
+              <div class="field">
+                <label for="srv-duracao">Duração (min)</label>
+                <input id="srv-duracao" type="number" min="5" max="240" step="5" value="30" required />
+              </div>
+              <div class="field">
+                <label for="srv-preco">Preço (R$)</label>
+                <input id="srv-preco" type="number" min="0" step="0.50" placeholder="45.00" required />
+              </div>
+              <div class="field field-full">
+                <button type="submit" class="btn btn-primary">Adicionar Serviço</button>
+              </div>
+            </form>
+            <div id="lista-servicos-gestao" class="mini-list mt-16"></div>
+          </div>
+
+          <div class="card">
+            <h2>Equipe de Barbeiros</h2>
+            <form id="form-barbeiro" class="form-grid mt-16">
+              <div class="field field-full">
+                <label for="brb-nome">Nome do barbeiro</label>
+                <input id="brb-nome" type="text" placeholder="Ex.: Lucas Mendes" required />
+              </div>
+              <div class="field">
+                <label for="brb-telefone">Telefone</label>
+                <input id="brb-telefone" type="tel" placeholder="31999990000" />
+              </div>
+              <div class="field">
+                <label for="brb-especialidade">Especialidade</label>
+                <input id="brb-especialidade" type="text" placeholder="Degradê, Platinado..." />
+              </div>
+              <div class="field field-full">
+                <button type="submit" class="btn btn-primary">Adicionar Barbeiro</button>
+              </div>
+            </form>
+            <div id="lista-barbeiros-gestao" class="mini-list mt-16"></div>
+          </div>
+        </div>
+
+        <div id="card-superadmin-barbearias" class="card mt-24 hidden">
+          <h2>Nova Barbearia (Super Admin)</h2>
+          <form id="form-barbearia" class="form-grid mt-16">
+            <div class="field">
+              <label for="bb-nome">Nome da barbearia</label>
+              <input id="bb-nome" type="text" placeholder="Barbearia Vintage" required />
+            </div>
+            <div class="field">
+              <label for="bb-slug">Slug único (sem espaços)</label>
+              <input id="bb-slug" type="text" placeholder="barbearia-vintage" required />
+            </div>
+            <div class="field">
+              <label for="bb-telefone">Telefone</label>
+              <input id="bb-telefone" type="tel" placeholder="5531999999999" />
+            </div>
+            <div class="field">
+              <label for="bb-endereco">Endereço</label>
+              <input id="bb-endereco" type="text" placeholder="Rua das Flores, 50" />
+            </div>
+            <div class="field">
+              <label for="bb-dono-nome">Nome do dono</label>
+              <input id="bb-dono-nome" type="text" placeholder="Pedro Almeida" required />
+            </div>
+            <div class="field">
+              <label for="bb-dono-email">E-mail de login do dono</label>
+              <input id="bb-dono-email" type="email" placeholder="pedro@vintage.com" required />
+            </div>
+            <div class="field field-full">
+              <label for="bb-dono-senha">Senha inicial do dono (mín. 6 caracteres)</label>
+              <input id="bb-dono-senha" type="password" minlength="6" required />
+            </div>
+            <div class="field field-full">
+              <button type="submit" class="btn btn-primary">Criar Barbearia</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+
+    <!-- NAVEGAÇÃO INFERIOR (APP MOBILE) / BARRA FIXA -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" data-tab="agenda">
+        <span class="nav-icon">📅</span>
+        <span>Agenda</span>
+      </button>
+      <button class="nav-item" data-tab="bloqueios">
+        <span class="nav-icon">⛔</span>
+        <span>Bloqueios</span>
+      </button>
+      <button class="nav-item" data-tab="clientes">
+        <span class="nav-icon">👥</span>
+        <span>Clientes</span>
+      </button>
+      <button id="nav-item-gestao" class="nav-item" data-tab="gestao">
+        <span class="nav-icon">⚙️</span>
+        <span>Gestão</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL: NOVO AGENDAMENTO / ENCAIXE DE BALCÃO -->
+  <div id="modal-agendamento" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3>Novo Agendamento (Balcão)</h3>
+        <button id="btn-fechar-modal" class="btn btn-icon" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-agendamento" class="form-stack">
+        <div class="form-grid">
+          <div class="field">
+            <label for="ag-servico">Serviço</label>
+            <select id="ag-servico" required></select>
+          </div>
+          <div class="field">
+            <label for="ag-barbeiro">Barbeiro</label>
+            <select id="ag-barbeiro" required></select>
+          </div>
+          <div class="field field-full">
+            <label for="ag-data">Data</label>
+            <input id="ag-data" type="date" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="label-row">
+            <label>Horários disponíveis</label>
+            <label class="checkbox-inline">
+              <input id="ag-fora-expediente" type="checkbox" />
+              <span>Encaixe manual</span>
+            </label>
+          </div>
+          <div id="ag-slots" class="slots-grid"></div>
+          <div id="ag-hora-manual-box" class="hidden mt-8">
+            <input id="ag-hora-manual" type="time" />
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="ag-cliente-nome">Nome do cliente</label>
+            <input id="ag-cliente-nome" type="text" placeholder="Ex.: João Silva" required />
+          </div>
+          <div class="field">
+            <label for="ag-cliente-telefone">WhatsApp (opcional)</label>
+            <input id="ag-cliente-telefone" type="tel" placeholder="31999998888" />
+          </div>
+          <div class="field field-full">
+            <label for="ag-obs">Observações (opcional)</label>
+            <input id="ag-obs" type="text" placeholder="Ex.: Cliente chegou no balcão" />
+          </div>
+        </div>
+
+        <div id="ag-error" class="alert-error hidden"></div>
+
+        <div class="actions-end">
+          <button type="button" id="btn-cancelar-modal" class="btn btn-ghost">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Confirmar Horário</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TOAST DE FEEDBACK -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
