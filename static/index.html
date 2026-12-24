@@ -302,6 +302,91 @@
           </form>
         </div>
       </section>
+
+      <!-- ABA 5: RELATÓRIOS -->
+      <section id="tab-relatorios" class="tab-panel">
+        <div class="card">
+          <div class="section-header">
+            <h2>Relatórios &amp; Desempenho</h2>
+            <span id="rel-periodo-label" class="muted"></span>
+          </div>
+
+          <div id="rel-presets" class="chips-row" style="padding-top:4px;">
+            <button type="button" class="chip" data-preset="hoje">Hoje</button>
+            <button type="button" class="chip" data-preset="7dias">7 dias</button>
+            <button type="button" class="chip active" data-preset="mes">Este mês</button>
+            <button type="button" class="chip" data-preset="mes_passado">Mês passado</button>
+          </div>
+
+          <div class="rel-filters mt-16">
+            <div class="field">
+              <label for="rel-inicio">De</label>
+              <input id="rel-inicio" type="date" />
+            </div>
+            <div class="field">
+              <label for="rel-fim">Até</label>
+              <input id="rel-fim" type="date" />
+            </div>
+            <div id="rel-barbeiro-wrap" class="field">
+              <label for="rel-barbeiro">Barbeiro</label>
+              <select id="rel-barbeiro">
+                <option value="">Todos os barbeiros</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:flex-end;">
+              <button type="button" id="btn-rel-aplicar" class="btn btn-primary">Atualizar</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Faturado (Concluídos)</span>
+            <strong id="rel-kpi-faturado" class="kpi-value text-amber">R$ 0,00</strong>
+            <small id="rel-kpi-previsto" class="muted"></small>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Atendimentos</span>
+            <strong id="rel-kpi-concluidos" class="kpi-value text-emerald">0</strong>
+            <small id="rel-kpi-confirmados" class="muted"></small>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Ticket Médio</span>
+            <strong id="rel-kpi-ticket" class="kpi-value">R$ 0,00</strong>
+            <small class="muted">Por corte concluído</small>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Cancelados / Faltas</span>
+            <strong id="rel-kpi-perdas" class="kpi-value text-rose">0</strong>
+            <small id="rel-kpi-perda-valor" class="muted"></small>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Origem dos Agendamentos (WhatsApp IA vs. Balcão)</h2>
+          <div id="rel-origens" class="mini-list mt-16"></div>
+        </div>
+
+        <div class="gestao-grid mt-16">
+          <div class="card">
+            <h2>Produção por Barbeiro</h2>
+            <div id="rel-barbeiros" class="mini-list mt-16"></div>
+          </div>
+
+          <div class="card">
+            <h2>Serviços Realizados &amp; Cancelados</h2>
+            <div id="rel-servicos" class="mini-list mt-16"></div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="section-header">
+            <h2>Cancelamentos e Faltas no Período</h2>
+            <span id="rel-ocorrencias-count" class="muted"></span>
+          </div>
+          <div id="rel-ocorrencias" class="mini-list"></div>
+        </div>
+      </section>
     </main>
 
     <!-- NAVEGAÇÃO INFERIOR (APP MOBILE) / BARRA FIXA -->
@@ -321,6 +406,10 @@
       <button id="nav-item-gestao" class="nav-item" data-tab="gestao">
         <span class="nav-icon">⚙️</span>
         <span>Gestão</span>
+      </button>
+      <button class="nav-item" data-tab="relatorios">
+        <span class="nav-icon">📊</span>
+        <span>Relatórios</span>
       </button>
     </nav>
   </div>

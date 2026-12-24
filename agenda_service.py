@@ -132,6 +132,79 @@ def listar_clientes(db: Session, barbearia_id: int, busca: Optional[str] = None)
     ]
 
 
+def remover_cliente(db: Session, barbearia_id: int, cliente_id: int) -> None:
+    cliente = db.query(Cliente).filter_by(id=cliente_id, barbearia_id=barbearia_id).first()
+    if not cliente:
+        raise ErroAgenda("Cliente não encontrado.", 404)
+
+    ag_confirmado = (
+        db.query(Agendamento)
+        .filter_by(barbearia_id=barbearia_id, cliente_id=cliente.id, status="confirmado")
+        .first()
+    )
+    if ag_confirmado:
+        raise ErroAgenda(
+            "Este cliente possui agendamento confirmado. Cancele ou conclua o horário antes de excluir.",
+            409,
+        )
+
+    db.query(Agendamento).filter_by(barbearia_id=barbearia_id, cliente_id=cliente.id).delete()
+    db.delete(cliente)
+    db.commit()
+
+
+def remover_barbeiro(db: Session, barbearia_id: int, barbeiro_id: int) -> None:
+    from models import Usuario
+
+    barbeiro = (
+        db.query(Barbeiro)
+        .filter_by(id=barbeiro_id, barbearia_id=barbearia_id, ativo=True)
+        .first()
+    )
+    if not barbeiro:
+        raise ErroAgenda("Barbeiro não encontrado.", 404)
+
+    ag_confirmado = (
+        db.query(Agendamento)
+        .filter_by(barbearia_id=barbearia_id, barbeiro_id=barbeiro.id, status="confirmado")
+        .first()
+    )
+    if ag_confirmado:
+        raise ErroAgenda(
+            "Este barbeiro possui agendamento confirmado. Cancele, conclua ou reagende os horários antes de excluir.",
+            409,
+        )
+
+    barbeiro.ativo = False
+    db.query(Usuario).filter_by(barbearia_id=barbearia_id, barbeiro_id=barbeiro.id).update({"ativo": False})
+    db.query(BloqueioAgenda).filter_by(barbearia_id=barbearia_id, barbeiro_id=barbeiro.id).delete()
+    db.commit()
+
+
+def remover_servico(db: Session, barbearia_id: int, servico_id: int) -> None:
+    servico = (
+        db.query(Servico)
+        .filter_by(id=servico_id, barbearia_id=barbearia_id, ativo=True)
+        .first()
+    )
+    if not servico:
+        raise ErroAgenda("Serviço não encontrado.", 404)
+
+    ag_confirmado = (
+        db.query(Agendamento)
+        .filter_by(barbearia_id=barbearia_id, servico_id=servico.id, status="confirmado")
+        .first()
+    )
+    if ag_confirmado:
+        raise ErroAgenda(
+            "Este serviço possui agendamento confirmado. Cancele ou conclua os horários antes de excluir.",
+            409,
+        )
+
+    servico.ativo = False
+    db.commit()
+
+
 # ---------- Disponibilidade ----------
 def calcular_horarios_livres(
     db: Session,

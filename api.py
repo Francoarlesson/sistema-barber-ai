@@ -268,6 +268,17 @@ def criar_barbeiro(
     return {"id": barbeiro.id, "nome": barbeiro.nome, "barbearia_id": barbeiro.barbearia_id}
 
 
+@app.delete("/barbeiros/{barbeiro_id}", status_code=204)
+def deletar_barbeiro(
+    barbeiro_id: int,
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(exigir_perfis("superadmin", "dono")),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    agenda_service.remover_barbeiro(db=db, barbearia_id=bid, barbeiro_id=barbeiro_id)
+
+
 # ---------- Serviços ----------
 @app.get("/servicos")
 def listar_servicos(
@@ -307,6 +318,17 @@ def criar_servico(
     }
 
 
+@app.delete("/servicos/{servico_id}", status_code=204)
+def deletar_servico(
+    servico_id: int,
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(exigir_perfis("superadmin", "dono")),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    agenda_service.remover_servico(db=db, barbearia_id=bid, servico_id=servico_id)
+
+
 # ---------- Clientes ----------
 @app.get("/clientes")
 def listar_clientes(
@@ -341,6 +363,17 @@ def criar_cliente(
         "telefone": cliente.telefone,
         "observacoes": cliente.observacoes,
     }
+
+
+@app.delete("/clientes/{cliente_id}", status_code=204)
+def deletar_cliente(
+    cliente_id: int,
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(exigir_perfis("superadmin", "dono")),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    agenda_service.remover_cliente(db=db, barbearia_id=bid, cliente_id=cliente_id)
 
 
 # ---------- Disponibilidade ----------
@@ -493,3 +526,6 @@ def deletar_bloqueio(
 
 from whatsapp_routes import router as whatsapp_router
 app.include_router(whatsapp_router)
+
+from relatorios_routes import router as relatorios_router
+app.include_router(relatorios_router)

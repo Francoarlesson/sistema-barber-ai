@@ -442,7 +442,10 @@ async function carregarClientes(busca = "") {
               </div>
               ${c.observacoes ? `<div class="muted">${esc(c.observacoes)}</div>` : ""}
             </div>
-            <button class="btn btn-primary btn-sm" onclick='agendarParaCliente(${JSON.stringify({ nome: c.nome, telefone: c.telefone || "" })})'>Agendar</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+              <button class="btn btn-primary btn-sm" onclick='agendarParaCliente(${JSON.stringify({ nome: c.nome, telefone: c.telefone || "" }).replace(/'/g, "&#39;")})'>Agendar</button>
+              ${state.usuario?.perfil !== "barbeiro" ? `<button class="btn btn-danger btn-sm" onclick="excluirCliente(${c.id})">Excluir</button>` : ""}
+            </div>
           </div>`;
       })
       .join("");
@@ -455,6 +458,23 @@ window.agendarParaCliente = (cliente) => {
   abrirModalAgendamento(cliente);
 };
 
+window.excluirCliente = async (id) => {
+  const ok = confirm(
+    "Tem certeza que deseja excluir este cliente? O histórico de agendamentos antigos dele também será removido."
+  );
+  if (!ok) return;
+  try {
+    await apiFetch(`/clientes/${id}`, { method: "DELETE" });
+    showToast("Cliente excluído com sucesso.");
+    await Promise.all([
+      carregarClientes($("busca-clientes").value),
+      carregarAgenda(),
+    ]);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
 // ---------- GESTÃO ABA ----------
 function renderListasGestao() {
   $("lista-servicos-gestao").innerHTML = state.servicos
@@ -462,7 +482,10 @@ function renderListasGestao() {
       (s) => `
       <div class="mini-item">
         <span><strong>${esc(s.nome)}</strong> • ${s.duracao_minutos} min</span>
-        <strong class="text-amber">${formatarMoeda(s.preco)}</strong>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+          <strong class="text-amber">${formatarMoeda(s.preco)}</strong>
+          <button class="btn btn-danger btn-sm" onclick="excluirServico(${s.id})">Excluir</button>
+        </div>
       </div>`
     )
     .join("");
@@ -475,7 +498,10 @@ function renderListasGestao() {
           <strong>${esc(b.nome)}</strong>
           <div class="muted">${esc(b.especialidade || "Barbeiro")}</div>
         </div>
-        <span class="muted">${esc(b.telefone || "")}</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+          <span class="muted">${esc(b.telefone || "")}</span>
+          <button class="btn btn-danger btn-sm" onclick="excluirBarbeiro(${b.id})">Excluir</button>
+        </div>
       </div>`
     )
     .join("");
@@ -492,6 +518,7 @@ function trocarAba(tabName) {
   if (tabName === "bloqueios") carregarBloqueiosAba();
   if (tabName === "clientes") carregarClientes($("busca-clientes").value);
   if (tabName === "gestao") carregarStatusWhatsApp();
+  if (tabName === "relatorios") carregarRelatorios();
 }
 
 // ---------- LISTENERS ----------
@@ -843,5 +870,249 @@ $("btn-sim-limpar")?.addEventListener("click", async () => {
     showToast("Conversa de teste limpa.");
   } catch (err) {
     showToast(err.message, true);
+  }
+});
+
+
+window.excluirBarbeiro = async (id) => {
+  const ok = confirm(
+    "Tem certeza que deseja excluir este barbeiro? Ele sairá da agenda e do WhatsApp, mas o histórico de cortes concluídos será mantido nos relatórios."
+  );
+  if (!ok) return;
+  try {
+    await apiFetch(`/barbeiros/${id}`, { method: "DELETE" });
+    if (state.filtroBarbeiroId === id) {
+      state.filtroBarbeiroId = null;
+    }
+    showToast("Barbeiro removido com sucesso.");
+    await recarregarCatalogos();
+    await carregarAgenda();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+
+window.excluirServico = async (id) => {
+  const ok = confirm(
+    "Tem certeza que deseja excluir este serviço? Ele sairá do agendamento e do WhatsApp, mas o histórico financeiro será mantido nos relatórios."
+  );
+  if (!ok) return;
+  try {
+    await apiFetch(`/servicos/${id}`, { method: "DELETE" });
+    showToast("Serviço removido com sucesso.");
+    await recarregarCatalogos();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+
+// ---------- RELATÓRIOS ----------
+let relatoriosInicializado = false;
+
+function formatarDataBR(iso) {
+  if (!iso) return "";
+  const [a, m, d] = iso.split("-");
+  return `${d}/${m}/${a}`;
+}
+
+function aplicarPresetRelatorio(preset) {
+  const hoje = new Date();
+  let ini = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+  let fim = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+
+  if (preset === "7dias") {
+    ini = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - 6);
+  } else if (preset === "mes") {
+    ini = new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+    fim = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0);
+  } else if (preset === "mes_passado") {
+    ini = new Date(hoje.getFullYear(), hoje.getMonth() - 1, 1);
+    fim = new Date(hoje.getFullYear(), hoje.getMonth(), 0);
+  }
+
+  const toISO = (dt) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+
+  $("rel-inicio").value = toISO(ini);
+  $("rel-fim").value = toISO(fim);
+
+  document.querySelectorAll("#rel-presets .chip").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === preset);
+  });
+}
+
+function sincronizarFiltroBarbeiroRelatorio() {
+  const wrap = $("rel-barbeiro-wrap");
+  const sel = $("rel-barbeiro");
+  if (!wrap || !sel) return;
+
+  if (state.usuario?.perfil === "barbeiro") {
+    wrap.classList.add("hidden");
+    return;
+  }
+
+  wrap.classList.remove("hidden");
+  const atual = sel.value;
+  sel.innerHTML =
+    `<option value="">Todos os barbeiros</option>` +
+    state.barbeiros
+      .map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`)
+      .join("");
+  if (atual && state.barbeiros.some((b) => String(b.id) === atual)) {
+    sel.value = atual;
+  }
+}
+
+async function carregarRelatorios() {
+  if (!relatoriosInicializado) {
+    aplicarPresetRelatorio("mes");
+    relatoriosInicializado = true;
+  }
+  sincronizarFiltroBarbeiroRelatorio();
+
+  const ini = $("rel-inicio").value;
+  const fim = $("rel-fim").value;
+  if (!ini || !fim) return;
+
+  const barbId = state.usuario?.perfil === "barbeiro" ? "" : $("rel-barbeiro").value;
+  const qBarb = barbId ? `&barbeiro_id=${barbId}` : "";
+
+  try {
+    const dados = await apiFetch(`/relatorios/resumo?data_inicio=${ini}&data_fim=${fim}${qBarb}`);
+    renderRelatorios(dados);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function renderRelatorios(dados) {
+  const r = dados.resumo;
+  $("rel-periodo-label").textContent = `${formatarDataBR(dados.periodo.data_inicio)} até ${formatarDataBR(dados.periodo.data_fim)}`;
+
+  $("rel-kpi-faturado").textContent = formatarMoeda(r.faturamento_concluido);
+  $("rel-kpi-previsto").textContent = `Previsto no período: ${formatarMoeda(r.faturamento_previsto)}`;
+  $("rel-kpi-concluidos").textContent = `${r.concluidos} concluídos`;
+  $("rel-kpi-confirmados").textContent = `${r.confirmados} confirmados • ${r.total_agendamentos} no total`;
+  $("rel-kpi-ticket").textContent = formatarMoeda(r.ticket_medio);
+  $("rel-kpi-perdas").textContent = `${r.cancelados + r.faltas} (${r.taxa_perda_pct}%)`;
+  $("rel-kpi-perda-valor").textContent = `${r.cancelados} canc. • ${r.faltas} faltas • ${formatarMoeda(r.valor_perdido)}`;
+
+  // Origens (WhatsApp vs Balcão)
+  const totalOrig = Math.max(1, dados.origens.whatsapp.quantidade + dados.origens.balcao.quantidade);
+  const pctWa = Math.round((dados.origens.whatsapp.quantidade / totalOrig) * 100);
+  const pctBalcao = Math.round((dados.origens.balcao.quantidade / totalOrig) * 100);
+
+  $("rel-origens").innerHTML = `
+    <div class="rel-row">
+      <div class="rel-row-head">
+        <span><span class="badge badge-whatsapp">WhatsApp IA</span> <strong>${dados.origens.whatsapp.quantidade}</strong> agendamentos (${pctWa}%)</span>
+        <strong class="text-emerald">${formatarMoeda(dados.origens.whatsapp.faturamento)}</strong>
+      </div>
+      <div class="bar-track"><div class="bar-fill bar-fill-emerald" style="width:${pctWa}%"></div></div>
+      <div class="muted">${dados.origens.whatsapp.concluidos} concluídos via atendimento automático</div>
+    </div>
+    <div class="rel-row">
+      <div class="rel-row-head">
+        <span><span class="badge badge-balcao">Balcão</span> <strong>${dados.origens.balcao.quantidade}</strong> agendamentos (${pctBalcao}%)</span>
+        <strong style="color:var(--sky);">${formatarMoeda(dados.origens.balcao.faturamento)}</strong>
+      </div>
+      <div class="bar-track"><div class="bar-fill bar-fill-sky" style="width:${pctBalcao}%"></div></div>
+      <div class="muted">${dados.origens.balcao.concluidos} concluídos via encaixe manual</div>
+    </div>
+  `;
+
+  // Produção por Barbeiro
+  const elBarb = $("rel-barbeiros");
+  if (!dados.por_barbeiro.length) {
+    elBarb.innerHTML = `<div class="empty-state">Sem dados de barbeiros no período.</div>`;
+  } else {
+    const maxFatB = Math.max(1, ...dados.por_barbeiro.map((b) => b.faturamento_concluido));
+    elBarb.innerHTML = dados.por_barbeiro
+      .map((b) => {
+        const pct = Math.round((b.faturamento_concluido / maxFatB) * 100);
+        const tagInativo = b.ativo ? "" : ` <span class="muted">(inativo)</span>`;
+        return `
+          <div class="rel-row">
+            <div class="rel-row-head">
+              <strong>${esc(b.barbeiro_nome)}${tagInativo}</strong>
+              <strong class="text-amber">${formatarMoeda(b.faturamento_concluido)}</strong>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+            <div class="muted">
+              ${b.concluidos} concluídos • ${b.confirmados} confirmados • ${b.cancelados} cancelados • ${b.faltas} faltas
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // Serviços Realizados & Cancelados
+  const elSrv = $("rel-servicos");
+  if (!dados.por_servico.length) {
+    elSrv.innerHTML = `<div class="empty-state">Nenhum serviço registrado neste período.</div>`;
+  } else {
+    const maxQtdS = Math.max(1, ...dados.por_servico.map((s) => s.total));
+    elSrv.innerHTML = dados.por_servico
+      .map((s) => {
+        const pct = Math.round((s.total / maxQtdS) * 100);
+        const tagInativo = s.ativo ? "" : ` <span class="muted">(inativo)</span>`;
+        return `
+          <div class="rel-row">
+            <div class="rel-row-head">
+              <strong>${esc(s.servico_nome)}${tagInativo}</strong>
+              <strong class="text-amber">${formatarMoeda(s.faturamento_concluido)}</strong>
+            </div>
+            <div class="bar-track"><div class="bar-fill bar-fill-emerald" style="width:${pct}%"></div></div>
+            <div class="muted">
+              ${s.concluidos} realizados • ${s.confirmados} confirmados • ${s.cancelados} cancelados • ${s.faltas} faltas
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // Cancelamentos e Faltas
+  const elOc = $("rel-ocorrencias");
+  $("rel-ocorrencias-count").textContent = `${dados.ocorrencias.length} registro(s)`;
+  if (!dados.ocorrencias.length) {
+    elOc.innerHTML = `<div class="empty-state">Nenhum cancelamento ou falta neste período.</div>`;
+  } else {
+    elOc.innerHTML = dados.ocorrencias
+      .map(
+        (o) => `
+        <div class="mini-item">
+          <div>
+            <strong>${formatarDataBR(o.data)} às ${esc(o.hora_inicio)}</strong> • ${esc(o.cliente_nome)}
+            <div class="muted">${esc(o.servico_nome)} • ${esc(o.barbeiro_nome)} • ${formatarMoeda(o.preco_cobrado)}</div>
+          </div>
+          <div class="badges-row">
+            <span class="badge badge-${esc(o.origem)}">${esc(o.origem)}</span>
+            <span class="badge badge-${esc(o.status)}">${esc(o.status)}</span>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+}
+
+document.querySelectorAll("#rel-presets .chip").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    aplicarPresetRelatorio(btn.dataset.preset);
+    carregarRelatorios();
+  });
+});
+
+$("btn-rel-aplicar")?.addEventListener("click", () => {
+  document.querySelectorAll("#rel-presets .chip").forEach((b) => b.classList.remove("active"));
+  carregarRelatorios();
+});
+
+$("rel-barbeiro")?.addEventListener("change", carregarRelatorios);
+
+$("superadmin-barbearia-select")?.addEventListener("change", () => {
+  if ($("tab-relatorios")?.classList.contains("active")) {
+    setTimeout(carregarRelatorios, 200);
   }
 });
