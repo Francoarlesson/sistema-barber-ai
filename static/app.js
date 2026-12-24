@@ -491,6 +491,7 @@ function trocarAba(tabName) {
   if (tabName === "agenda") carregarAgenda();
   if (tabName === "bloqueios") carregarBloqueiosAba();
   if (tabName === "clientes") carregarClientes($("busca-clientes").value);
+  if (tabName === "gestao") carregarStatusWhatsApp();
 }
 
 // ---------- LISTENERS ----------
@@ -727,3 +728,120 @@ $("form-barbearia").addEventListener("submit", async (e) => {
 });
 
 iniciarSessao();
+
+
+// ---------- FASE 4: WHATSAPP & SIMULADOR IA ----------
+async function carregarStatusWhatsApp() {
+  if (state.usuario?.perfil === "barbeiro") return;
+  const badge = $("wa-status-badge");
+  if (!badge) return;
+  try {
+    const st = await apiFetch("/whatsapp/status");
+    $("wa-prompt").value = st.prompt_sistema || "";
+    if (st.conectado) {
+      badge.textContent = "Conectado";
+      badge.className = "badge badge-concluido";
+      $("wa-qr-box").classList.add("hidden");
+    } else {
+      badge.textContent = st.estado || "Desconectado";
+      badge.className = "badge badge-cancelado";
+    }
+  } catch (err) {
+    badge.textContent = "Offline";
+    badge.className = "badge badge-faltou";
+  }
+}
+
+$("btn-wa-status")?.addEventListener("click", carregarStatusWhatsApp);
+
+$("btn-wa-conectar")?.addEventListener("click", async () => {
+  try {
+    showToast("Solicitando QR Code à Evolution API...");
+    const resp = await apiFetch("/whatsapp/conectar", { method: "POST" });
+    if (resp.conectado) {
+      showToast("WhatsApp já está conectado!");
+      await carregarStatusWhatsApp();
+      return;
+    }
+    if (resp.qrcode_base64) {
+      const src = resp.qrcode_base64.startsWith("data:")
+        ? resp.qrcode_base64
+        : `data:image/png;base64,${resp.qrcode_base64}`;
+      $("wa-qr-img").src = src;
+      $("wa-qr-box").classList.remove("hidden");
+      showToast("QR Code gerado! Escaneie com o WhatsApp da barbearia.");
+    } else {
+      showToast("Instância pronta, clique em Status ou tente novamente em 3s.");
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-wa-desconectar")?.addEventListener("click", async () => {
+  try {
+    await apiFetch("/whatsapp/desconectar", { method: "DELETE" });
+    $("wa-qr-box").classList.add("hidden");
+    showToast("WhatsApp desconectado.");
+    await carregarStatusWhatsApp();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-salvar-prompt")?.addEventListener("click", async () => {
+  try {
+    await apiFetch("/whatsapp/prompt", {
+      method: "PUT",
+      body: { prompt_sistema: $("wa-prompt").value },
+    });
+    showToast("Regras do atendente IA salvas.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+function adicionarBolhaSimulador(autor, texto) {
+  const log = $("sim-chat-log");
+  const cor = autor === "Você" ? "var(--sky)" : "var(--amber)";
+  log.insertAdjacentHTML(
+    "beforeend",
+    `<div class="mini-item" style="flex-direction:column;align-items:flex-start;gap:4px;">
+      <strong style="color:${cor};font-size:0.78rem;">${esc(autor)}</strong>
+      <div style="white-space:pre-wrap;">${esc(texto)}</div>
+    </div>`
+  );
+  log.scrollTop = log.scrollHeight;
+}
+
+$("form-simulador")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("sim-msg").value.trim();
+  if (!msg) return;
+  $("sim-msg").value = "";
+  adicionarBolhaSimulador("Você", msg);
+  try {
+    const resp = await apiFetch("/agente/simular", {
+      method: "POST",
+      body: {
+        telefone: $("sim-telefone").value.trim() || "31999990001",
+        nome_contato: $("sim-nome").value.trim() || "Cliente Teste",
+        mensagem: msg,
+      },
+    });
+    adicionarBolhaSimulador("Barber AI", resp.resposta);
+  } catch (err) {
+    adicionarBolhaSimulador("Erro", err.message);
+  }
+});
+
+$("btn-sim-limpar")?.addEventListener("click", async () => {
+  try {
+    const tel = encodeURIComponent($("sim-telefone").value.trim() || "31999990001");
+    await apiFetch(`/agente/simular?telefone=${tel}`, { method: "DELETE" });
+    $("sim-chat-log").innerHTML = "";
+    showToast("Conversa de teste limpa.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});

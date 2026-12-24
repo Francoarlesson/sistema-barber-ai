@@ -490,3 +490,6 @@ def deletar_bloqueio(
         bloqueio_id=bloqueio_id,
         barbeiro_restrito_id=_barbeiro_restrito(usuario),
     )
+
+from whatsapp_routes import router as whatsapp_router
+app.include_router(whatsapp_router)

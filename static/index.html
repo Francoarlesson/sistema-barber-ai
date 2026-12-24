@@ -219,6 +219,52 @@
           </div>
         </div>
 
+        
+        <div id="card-whatsapp-ia" class="gestao-grid mt-24">
+          <div class="card">
+            <div class="section-header">
+              <h2>WhatsApp da Barbearia</h2>
+              <span id="wa-status-badge" class="badge badge-cancelado">Desconectado</span>
+            </div>
+            <p class="muted">Conecte o número da barbearia via Evolution API para ativar o agendamento automático.</p>
+            <div class="ag-actions mt-16">
+              <button type="button" id="btn-wa-conectar" class="btn btn-primary btn-sm">Gerar QR Code</button>
+              <button type="button" id="btn-wa-status" class="btn btn-ghost btn-sm">↻ Status</button>
+              <button type="button" id="btn-wa-desconectar" class="btn btn-danger btn-sm">Desconectar</button>
+            </div>
+            <div id="wa-qr-box" class="hidden mt-16" style="text-align:center;">
+              <img id="wa-qr-img" alt="QR Code WhatsApp" style="max-width:240px;border-radius:12px;background:#fff;padding:8px;" />
+              <p class="muted mt-8">Abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho.</p>
+            </div>
+            <div class="field mt-16">
+              <label for="wa-prompt">Regras extras do atendente IA (opcional)</label>
+              <input id="wa-prompt" type="text" placeholder="Ex.: Aceitamos Pix e cartão. Estacionamento grátis na porta." />
+            </div>
+            <div class="mt-8">
+              <button type="button" id="btn-salvar-prompt" class="btn btn-ghost btn-sm">Salvar Regras</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-header">
+              <h2>Testar Agente IA</h2>
+              <button type="button" id="btn-sim-limpar" class="btn btn-ghost btn-sm">Limpar chat</button>
+            </div>
+            <p class="muted">Simule um cliente no WhatsApp — os horários confirmados já aparecem na aba Agenda.</p>
+            <div id="sim-chat-log" class="mini-list mt-16" style="max-height:240px;overflow-y:auto;"></div>
+            <form id="form-simulador" class="form-stack mt-16">
+              <div class="form-grid">
+                <input id="sim-telefone" type="tel" value="31999990001" placeholder="Telefone teste" />
+                <input id="sim-nome" type="text" value="Lucas Cliente" placeholder="Nome teste" />
+              </div>
+              <div style="display:flex;gap:8px;">
+                <input id="sim-msg" type="text" placeholder="Ex.: Quero cortar o cabelo amanhã de manhã" required />
+                <button type="submit" class="btn btn-primary">Enviar</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
         <div id="card-superadmin-barbearias" class="card mt-24 hidden">
           <h2>Nova Barbearia (Super Admin)</h2>
           <form id="form-barbearia" class="form-grid mt-16">
