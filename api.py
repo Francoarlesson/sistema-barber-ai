@@ -1,13 +1,17 @@
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+import agenda_service
+from agenda_service import ErroAgenda
 from auth import criar_token, exigir_perfis, gerar_hash_senha, get_usuario_atual, verificar_senha
 from database import get_db, init_db
 from models import Barbearia, Barbeiro, EXPEDIENTE_PADRAO, Servico, Usuario
@@ -19,7 +23,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Sistema Barber AI", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Sistema Barber AI", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -32,6 +36,11 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
+@app.exception_handler(ErroAgenda)
+async def erro_agenda_handler(_: Request, exc: ErroAgenda):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.mensagem})
+
+
 def _resolver_barbearia_id(usuario: Usuario, barbearia_id: Optional[int] = None) -> int:
     if usuario.perfil == "superadmin":
         if not barbearia_id:
@@ -40,6 +49,12 @@ def _resolver_barbearia_id(usuario: Usuario, barbearia_id: Optional[int] = None)
     if not usuario.barbearia_id:
         raise HTTPException(403, "Usuário sem barbearia vinculada.")
     return usuario.barbearia_id
+
+
+def _barbeiro_restrito(usuario: Usuario) -> Optional[int]:
+    if usuario.perfil == "barbeiro":
+        return usuario.barbeiro_id
+    return None
 
 
 # ---------- Schemas ----------
@@ -70,6 +85,46 @@ class ServicoCreate(BaseModel):
     nome: str
     duracao_minutos: int = Field(gt=0, le=240)
     preco: float = Field(ge=0)
+    barbearia_id: Optional[int] = None
+
+
+class ClienteCreate(BaseModel):
+    nome: str
+    telefone: Optional[str] = None
+    observacoes: Optional[str] = None
+    barbearia_id: Optional[int] = None
+
+
+class AgendamentoCreate(BaseModel):
+    barbeiro_id: int
+    servico_id: int
+    inicio_em: datetime
+    origem: Literal["balcao", "whatsapp"] = "balcao"
+    cliente_id: Optional[int] = None
+    cliente_nome: Optional[str] = None
+    cliente_telefone: Optional[str] = None
+    observacoes: Optional[str] = None
+    ignorar_expediente: bool = False
+    barbearia_id: Optional[int] = None
+
+
+class StatusUpdate(BaseModel):
+    status: Literal["confirmado", "concluido", "cancelado", "faltou"]
+    barbearia_id: Optional[int] = None
+
+
+class ReagendarInput(BaseModel):
+    inicio_em: datetime
+    barbeiro_id: Optional[int] = None
+    ignorar_expediente: bool = False
+    barbearia_id: Optional[int] = None
+
+
+class BloqueioCreate(BaseModel):
+    barbeiro_id: int
+    inicio_em: datetime
+    fim_em: datetime
+    motivo: Optional[str] = None
     barbearia_id: Optional[int] = None
 
 
@@ -121,13 +176,7 @@ def listar_barbearias(
 ):
     itens = db.query(Barbearia).order_by(Barbearia.id).all()
     return [
-        {
-            "id": b.id,
-            "nome": b.nome,
-            "slug": b.slug,
-            "telefone": b.telefone,
-            "ativa": b.ativa,
-        }
+        {"id": b.id, "nome": b.nome, "slug": b.slug, "telefone": b.telefone, "ativa": b.ativa}
         for b in itens
     ]
 
@@ -218,12 +267,7 @@ def listar_servicos(
     bid = _resolver_barbearia_id(usuario, barbearia_id)
     servicos = db.query(Servico).filter_by(barbearia_id=bid, ativo=True).order_by(Servico.nome).all()
     return [
-        {
-            "id": s.id,
-            "nome": s.nome,
-            "duracao_minutos": s.duracao_minutos,
-            "preco": float(s.preco),
-        }
+        {"id": s.id, "nome": s.nome, "duracao_minutos": s.duracao_minutos, "preco": float(s.preco)}
         for s in servicos
     ]
 
@@ -250,3 +294,188 @@ def criar_servico(
         "duracao_minutos": servico.duracao_minutos,
         "preco": float(servico.preco),
     }
+
+
+# ---------- Clientes ----------
+@app.get("/clientes")
+def listar_clientes(
+    busca: Optional[str] = Query(default=None),
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    return agenda_service.listar_clientes(db, bid, busca)
+
+
+@app.post("/clientes", status_code=201)
+def criar_cliente(
+    body: ClienteCreate,
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, body.barbearia_id)
+    cliente = agenda_service.obter_ou_criar_cliente(
+        db=db,
+        barbearia_id=bid,
+        nome=body.nome,
+        telefone=body.telefone,
+        observacoes=body.observacoes,
+    )
+    db.commit()
+    db.refresh(cliente)
+    return {
+        "id": cliente.id,
+        "nome": cliente.nome,
+        "telefone": cliente.telefone,
+        "observacoes": cliente.observacoes,
+    }
+
+
+# ---------- Disponibilidade ----------
+@app.get("/disponibilidade")
+def consultar_disponibilidade(
+    data: date = Query(..., description="Data no formato YYYY-MM-DD"),
+    servico_id: int = Query(...),
+    barbeiro_id: Optional[int] = Query(default=None),
+    passo_minutos: Optional[int] = Query(default=None, ge=5, le=60),
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    return agenda_service.calcular_horarios_livres(
+        db=db,
+        barbearia_id=bid,
+        data_alvo=data,
+        servico_id=servico_id,
+        barbeiro_id=barbeiro_id,
+        passo_minutos=passo_minutos,
+    )
+
+
+# ---------- Agendamentos ----------
+@app.get("/agendamentos")
+def listar_agendamentos(
+    data: date = Query(..., description="Data no formato YYYY-MM-DD"),
+    barbeiro_id: Optional[int] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    return agenda_service.listar_agendamentos_dia(
+        db=db,
+        barbearia_id=bid,
+        data_alvo=data,
+        barbeiro_id=barbeiro_id,
+        status=status,
+    )
+
+
+@app.post("/agendamentos", status_code=201)
+def criar_agendamento(
+    body: AgendamentoCreate,
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, body.barbearia_id)
+    return agenda_service.criar_agendamento(
+        db=db,
+        barbearia_id=bid,
+        barbeiro_id=body.barbeiro_id,
+        servico_id=body.servico_id,
+        inicio_em=body.inicio_em,
+        origem=body.origem,
+        cliente_id=body.cliente_id,
+        cliente_nome=body.cliente_nome,
+        cliente_telefone=body.cliente_telefone,
+        observacoes=body.observacoes,
+        ignorar_expediente=body.ignorar_expediente,
+    )
+
+
+@app.patch("/agendamentos/{agendamento_id}/status")
+def alterar_status_agendamento(
+    agendamento_id: int,
+    body: StatusUpdate,
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, body.barbearia_id)
+    return agenda_service.atualizar_status_agendamento(
+        db=db,
+        barbearia_id=bid,
+        agendamento_id=agendamento_id,
+        novo_status=body.status,
+        barbeiro_restrito_id=_barbeiro_restrito(usuario),
+    )
+
+
+@app.patch("/agendamentos/{agendamento_id}/reagendar")
+def reagendar(
+    agendamento_id: int,
+    body: ReagendarInput,
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, body.barbearia_id)
+    return agenda_service.reagendar_agendamento(
+        db=db,
+        barbearia_id=bid,
+        agendamento_id=agendamento_id,
+        novo_inicio_em=body.inicio_em,
+        novo_barbeiro_id=body.barbeiro_id,
+        barbeiro_restrito_id=_barbeiro_restrito(usuario),
+        ignorar_expediente=body.ignorar_expediente,
+    )
+
+
+# ---------- Bloqueios ----------
+@app.get("/bloqueios")
+def listar_bloqueios(
+    data: date = Query(..., description="Data no formato YYYY-MM-DD"),
+    barbeiro_id: Optional[int] = Query(default=None),
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    return agenda_service.listar_bloqueios_dia(db=db, barbearia_id=bid, data_alvo=data, barbeiro_id=barbeiro_id)
+
+
+@app.post("/bloqueios", status_code=201)
+def criar_bloqueio(
+    body: BloqueioCreate,
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, body.barbearia_id)
+    restrito = _barbeiro_restrito(usuario)
+    if restrito is not None and body.barbeiro_id != restrito:
+        raise HTTPException(403, "Barbeiro só pode criar bloqueios na própria agenda.")
+    return agenda_service.criar_bloqueio(
+        db=db,
+        barbearia_id=bid,
+        barbeiro_id=body.barbeiro_id,
+        inicio_em=body.inicio_em,
+        fim_em=body.fim_em,
+        motivo=body.motivo,
+    )
+
+
+@app.delete("/bloqueios/{bloqueio_id}", status_code=204)
+def deletar_bloqueio(
+    bloqueio_id: int,
+    barbearia_id: Optional[int] = Query(default=None),
+    usuario: Usuario = Depends(get_usuario_atual),
+    db: Session = Depends(get_db),
+):
+    bid = _resolver_barbearia_id(usuario, barbearia_id)
+    agenda_service.remover_bloqueio(
+        db=db,
+        barbearia_id=bid,
+        bloqueio_id=bloqueio_id,
+        barbeiro_restrito_id=_barbeiro_restrito(usuario),
+    )
