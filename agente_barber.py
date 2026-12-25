@@ -397,3 +397,28 @@ def processar_mensagem_agente(
     salvar_historico(barbearia.id, tel_limpo, historico_salvo)
 
     return texto_final
+
+
+# ---------- FORMATAÇÃO LIMPA WHATSAPP ----------
+from formatacao_whatsapp import limpar_formatacao_whatsapp as _limpar_whatsapp
+
+def _sanitizar_saida_agente(res):
+    if isinstance(res, str):
+        return _limpar_whatsapp(res)
+    if isinstance(res, dict):
+        novo = dict(res)
+        for chave in ('resposta', 'reply', 'mensagem', 'texto', 'message'):
+            if isinstance(novo.get(chave), str):
+                novo[chave] = _limpar_whatsapp(novo[chave])
+        return novo
+    return res
+
+_orig__montar_system_prompt = _montar_system_prompt
+def _montar_system_prompt(*args, **kwargs):
+    p = _orig__montar_system_prompt(*args, **kwargs)
+    regra = "\nFORMATAÇÃO WHATSAPP: para negrito use apenas UM asterisco (*exemplo*). Nunca use dois asteriscos (**), títulos com # ou asterisco como marcador de lista (use •)."
+    return p + regra if isinstance(p, str) else p
+
+_orig_processar_mensagem_agente = processar_mensagem_agente
+def processar_mensagem_agente(*args, **kwargs):
+    return _sanitizar_saida_agente(_orig_processar_mensagem_agente(*args, **kwargs))

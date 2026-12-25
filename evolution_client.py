@@ -1,3 +1,4 @@
+from formatacao_whatsapp import limpar_formatacao_whatsapp
 import os
 from typing import Any, Optional
 
@@ -85,8 +86,25 @@ class EvolutionClient:
         return await self._request("DELETE", f"/instance/logout/{instancia}")
 
     async def enviar_texto(self, instancia: str, numero: str, texto: str) -> dict:
+        texto = limpar_formatacao_whatsapp(texto)
         payload = {
             "number": numero,
             "text": texto,
         }
         return await self._request("POST", f"/message/sendText/{instancia}", payload)
+
+    async def obter_base64_midia(
+        self,
+        instancia: str,
+        message_key: dict,
+        convert_to_mp4: bool = False,
+    ) -> dict:
+        payload = {
+            "message": {"key": message_key},
+            "convertToMp4": convert_to_mp4,
+        }
+        return await self._request(
+            "POST",
+            f"/chat/getBase64FromMediaMessage/{instancia}",
+            payload,
+        )

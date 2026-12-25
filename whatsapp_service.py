@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 import time
 from typing import Any, Optional
@@ -10,18 +9,29 @@ from dotenv import load_dotenv
 from agente_barber import processar_mensagem_agente
 from database import SessionLocal
 from evolution_client import EvolutionClient
+from midia_service import (
+    MAX_AUDIO_SEGUNDOS,
+    MENSAGEM_AUDIO_ERRO,
+    MENSAGEM_AUDIO_LONGO,
+    MENSAGEM_MIDIA_NAO_SUPORTADA,
+    classificar_midia,
+    desembrulhar_mensagem,
+    transcrever_audio_base64,
+)
 from models import Barbearia
 
-load_dotenv()
+load_dotenv(".env")
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/1")
 PAUSA_HUMANA_MINUTOS = int(os.getenv("PAUSA_HUMANA_MINUTOS", "30"))
 DEBOUNCE_SEGUNDOS = int(os.getenv("DEBOUNCE_SEGUNDOS", "4"))
+COOLDOWN_AVISO_MIDIA_SEGUNDOS = int(os.getenv("COOLDOWN_AVISO_MIDIA_SEGUNDOS", "15"))
 
 _MEM_BUFFER: dict[str, list[str]] = {}
 _MEM_TOKEN: dict[str, str] = {}
 _MEM_PAUSA: dict[str, float] = {}
 _MEM_BOT_IDS: dict[str, float] = {}
+_MEM_AVISO_MIDIA: dict[str, float] = {}
 
 
 def _get_redis() -> Optional[redis.Redis]:
@@ -89,17 +99,42 @@ def _foi_enviado_pelo_bot(instancia: str, telefone: str, msg_id: Optional[str]) 
     return _MEM_BOT_IDS.get(chave_env, 0) > agora
 
 
+def _pode_enviar_aviso_midia(
+    barbearia_id: int,
+    telefone: str,
+    cooldown_seg: int = COOLDOWN_AVISO_MIDIA_SEGUNDOS,
+) -> bool:
+    chave = f"barber:aviso_midia:{barbearia_id}:{telefone}"
+    r = _get_redis()
+    if r:
+        return bool(r.set(chave, "1", nx=True, ex=cooldown_seg))
+    agora = time.time()
+    if _MEM_AVISO_MIDIA.get(chave, 0) > agora:
+        return False
+    _MEM_AVISO_MIDIA[chave] = agora + cooldown_seg
+    return True
+
+
 def _extrair_texto(message_obj: dict) -> Optional[str]:
-    if not isinstance(message_obj, dict):
+    msg = desembrulhar_mensagem(message_obj)
+    if not msg:
         return None
-    if message_obj.get("conversation"):
-        return str(message_obj["conversation"]).strip()
-    ext = message_obj.get("extendedTextMessage")
+    if msg.get("conversation"):
+        return str(msg["conversation"]).strip()
+    ext = msg.get("extendedTextMessage")
     if isinstance(ext, dict) and ext.get("text"):
         return str(ext["text"]).strip()
-    ephem = message_obj.get("ephemeralMessage", {}).get("message")
-    if isinstance(ephem, dict):
-        return _extrair_texto(ephem)
+    return None
+
+
+def _extrair_base64_inline(data: dict) -> Optional[str]:
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get("base64"), str) and data["base64"].strip():
+        return data["base64"].strip()
+    msg = data.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("base64"), str) and msg["base64"].strip():
+        return msg["base64"].strip()
     return None
 
 
@@ -115,6 +150,56 @@ def _extrair_telefone(key: dict) -> tuple[Optional[str], Optional[str]]:
     telefone = jid_para_tel.split("@")[0].split(":")[0]
     destino_envio = telefone if telefone.isdigit() else remote_jid
     return telefone, destino_envio
+
+
+async def _enviar_resposta_direta(
+    instancia: str,
+    telefone: str,
+    destino_envio: str,
+    texto: str,
+) -> None:
+    evo = EvolutionClient()
+    _marcar_envio_bot(instancia, telefone)
+    try:
+        enviado = await evo.enviar_texto(instancia, destino_envio, texto)
+        sent_id = enviado.get("key", {}).get("id") if isinstance(enviado, dict) else None
+        if sent_id:
+            _marcar_envio_bot(instancia, telefone, sent_id)
+    except Exception as exc:
+        print(f"[EVOLUTION] Falha ao enviar mensagem para {destino_envio}: {exc}")
+
+
+def _enfileirar_e_agendar(
+    barbearia_id: int,
+    instancia: str,
+    telefone: str,
+    destino_envio: str,
+    nome_contato: Optional[str],
+    texto: str,
+) -> None:
+    token = f"{time.time_ns()}"
+    chave_buf = f"barber:buf:{barbearia_id}:{telefone}"
+    chave_tok = f"barber:tok:{barbearia_id}:{telefone}"
+
+    r = _get_redis()
+    if r:
+        r.rpush(chave_buf, texto)
+        r.expire(chave_buf, 60)
+        r.set(chave_tok, token, ex=60)
+    else:
+        _MEM_BUFFER.setdefault(chave_buf, []).append(texto)
+        _MEM_TOKEN[chave_tok] = token
+
+    asyncio.create_task(
+        _aguardar_e_responder(
+            barbearia_id=barbearia_id,
+            instancia=instancia,
+            telefone=telefone,
+            destino_envio=destino_envio,
+            nome_contato=nome_contato,
+            token_esperado=token,
+        )
+    )
 
 
 async def _aguardar_e_responder(
@@ -168,15 +253,73 @@ async def _aguardar_e_responder(
     if not resposta:
         return
 
-    evo = EvolutionClient()
-    _marcar_envio_bot(instancia, telefone)
+    await _enviar_resposta_direta(instancia, telefone, destino_envio, resposta)
+
+
+async def _processar_audio_em_segundo_plano(
+    barbearia_id: int,
+    instancia: str,
+    telefone: str,
+    destino_envio: str,
+    nome_contato: Optional[str],
+    key: dict,
+    info_audio: dict,
+    base64_inline: Optional[str] = None,
+) -> None:
+    duracao = int(info_audio.get("seconds") or 0)
+    if duracao > MAX_AUDIO_SEGUNDOS:
+        await _enviar_resposta_direta(instancia, telefone, destino_envio, MENSAGEM_AUDIO_LONGO)
+        return
+
+    mimetype = str(info_audio.get("mimetype") or "audio/ogg")
+    base64_str = base64_inline
+
+    if not base64_str:
+        evo = EvolutionClient()
+        try:
+            midia = await evo.obter_base64_midia(instancia, key)
+            if isinstance(midia, dict):
+                base64_str = midia.get("base64") or (
+                    midia.get("data", {}).get("base64")
+                    if isinstance(midia.get("data"), dict)
+                    else None
+                )
+                mime_resp = midia.get("mimetype")
+                if isinstance(mime_resp, str) and mime_resp.strip():
+                    mimetype = mime_resp.split(";")[0].strip().lower()
+        except Exception as exc:
+            print(f"[AUDIO] Falha ao baixar áudio de {telefone} na Evolution: {exc}")
+            await _enviar_resposta_direta(instancia, telefone, destino_envio, MENSAGEM_AUDIO_ERRO)
+            return
+
+    if not base64_str:
+        print(f"[AUDIO] Base64 vazio recebido para {telefone}")
+        await _enviar_resposta_direta(instancia, telefone, destino_envio, MENSAGEM_AUDIO_ERRO)
+        return
+
     try:
-        enviado = await evo.enviar_texto(instancia, destino_envio, resposta)
-        sent_id = enviado.get("key", {}).get("id") if isinstance(enviado, dict) else None
-        if sent_id:
-            _marcar_envio_bot(instancia, telefone, sent_id)
+        transcricao = await asyncio.to_thread(transcrever_audio_base64, base64_str, mimetype)
     except Exception as exc:
-        print(f"[EVOLUTION] Falha ao enviar mensagem para {destino_envio}: {exc}")
+        print(f"[AUDIO] Erro ao transcrever áudio de {telefone} com Gemini: {exc}")
+        await _enviar_resposta_direta(instancia, telefone, destino_envio, MENSAGEM_AUDIO_ERRO)
+        return
+
+    if esta_pausado(barbearia_id, telefone):
+        return
+
+    if not transcricao:
+        await _enviar_resposta_direta(instancia, telefone, destino_envio, MENSAGEM_AUDIO_ERRO)
+        return
+
+    print(f"[AUDIO] Transcrito de {telefone}: {transcricao}")
+    _enfileirar_e_agendar(
+        barbearia_id=barbearia_id,
+        instancia=instancia,
+        telefone=telefone,
+        destino_envio=destino_envio,
+        nome_contato=nome_contato,
+        texto=transcricao,
+    )
 
 
 async def processar_webhook_evolution(payload: dict[str, Any]) -> dict:
@@ -214,32 +357,54 @@ async def processar_webhook_evolution(payload: dict[str, Any]) -> dict:
     if esta_pausado(barbearia_id, telefone):
         return {"ignorado": True, "motivo": "em atendimento humano"}
 
-    texto = _extrair_texto(data.get("message") or {})
-    if not texto:
-        return {"ignorado": True, "motivo": "mensagem sem texto"}
-
+    message_obj = data.get("message") or {}
     nome_contato = data.get("pushName")
-    token = f"{time.time_ns()}"
-    chave_buf = f"barber:buf:{barbearia_id}:{telefone}"
-    chave_tok = f"barber:tok:{barbearia_id}:{telefone}"
+    texto = _extrair_texto(message_obj)
 
-    r = _get_redis()
-    if r:
-        r.rpush(chave_buf, texto)
-        r.expire(chave_buf, 60)
-        r.set(chave_tok, token, ex=60)
-    else:
-        _MEM_BUFFER.setdefault(chave_buf, []).append(texto)
-        _MEM_TOKEN[chave_tok] = token
-
-    asyncio.create_task(
-        _aguardar_e_responder(
+    if texto:
+        _enfileirar_e_agendar(
             barbearia_id=barbearia_id,
             instancia=instancia,
             telefone=telefone,
             destino_envio=destino_envio,
             nome_contato=nome_contato,
-            token_esperado=token,
+            texto=texto,
         )
-    )
-    return {"enfileirado": True, "barbearia_id": barbearia_id, "telefone": telefone}
+        return {"enfileirado": True, "barbearia_id": barbearia_id, "telefone": telefone}
+
+    info_midia = classificar_midia(message_obj)
+    tipo_midia = info_midia.get("tipo")
+
+    if tipo_midia == "audio":
+        asyncio.create_task(
+            _processar_audio_em_segundo_plano(
+                barbearia_id=barbearia_id,
+                instancia=instancia,
+                telefone=telefone,
+                destino_envio=destino_envio,
+                nome_contato=nome_contato,
+                key=key,
+                info_audio=info_midia,
+                base64_inline=_extrair_base64_inline(data),
+            )
+        )
+        return {"processando_audio": True, "barbearia_id": barbearia_id, "telefone": telefone}
+
+    if tipo_midia == "nao_suportada":
+        if _pode_enviar_aviso_midia(barbearia_id, telefone):
+            asyncio.create_task(
+                _enviar_resposta_direta(
+                    instancia,
+                    telefone,
+                    destino_envio,
+                    MENSAGEM_MIDIA_NAO_SUPORTADA,
+                )
+            )
+            return {
+                "aviso_midia_enviado": True,
+                "tipo": info_midia.get("detalhe"),
+                "telefone": telefone,
+            }
+        return {"ignorado": True, "motivo": "aviso de mídia em cooldown"}
+
+    return {"ignorado": True, "motivo": "mensagem sem texto ou reação"}

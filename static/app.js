@@ -38,6 +38,15 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+function formatarTextoWhatsApp(texto) {
+  let html = esc(String(texto || ""));
+  html = html.replace(/\*\*\s*([^*\n]+?)\s*\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*([^*\n]+?)\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[\s(])_([^_\n]+?)_(?=$|[\s.,!?:;)])/g, "$1<em>$2</em>");
+  return html.replace(/\n/g, "<br>");
+}
+
+
 function linkWhatsApp(tel) {
   const dig = String(tel || "").replace(/\D+/g, "");
   if (!dig) return null;
@@ -841,7 +850,7 @@ function adicionarBolhaSimulador(autor, texto) {
     "beforeend",
     `<div class="mini-item" style="flex-direction:column;align-items:flex-start;gap:4px;">
       <strong style="color:${cor};font-size:0.78rem;">${esc(autor)}</strong>
-      <div style="white-space:pre-wrap;">${esc(texto)}</div>
+      <div style="white-space:pre-wrap;">${formatarTextoWhatsApp(texto)}</div>
     </div>`
   );
   log.scrollTop = log.scrollHeight;
