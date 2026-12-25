@@ -235,6 +235,7 @@ async function carregarAgenda() {
 
     renderListaAgendamentos(agenda.itens);
     renderBloqueiosResumo(bloqueios);
+    carregarPendenciasAgenda();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -1242,4 +1243,97 @@ $("btn-sa-atualizar-barbearias")?.addEventListener("click", carregarBarbeariasSu
 
 $("superadmin-barbearia-select")?.addEventListener("change", () => {
   renderListaBarbeariasSuperAdmin();
+});
+
+
+// ---------- PENDÊNCIAS SEM BAIXA (DIAS ANTERIORES) ----------
+let pendenciasAberto = false;
+
+function _formatarDataCurta(iso) {
+  if (!iso) return "";
+  const [a, m, d] = iso.split("-");
+  return `${d}/${m}/${a}`;
+}
+
+async function carregarPendenciasAgenda() {
+  const banner = $("banner-pendencias");
+  if (!banner) return;
+
+  const qBarb = state.filtroBarbeiroId ? `?barbeiro_id=${state.filtroBarbeiroId}` : "";
+  try {
+    const dados = await apiFetch(`/pendencias-agenda${qBarb}`);
+    renderPendenciasAgenda(dados);
+  } catch {
+    banner.classList.add("hidden");
+  }
+}
+
+function renderPendenciasAgenda(dados) {
+  const banner = $("banner-pendencias");
+  const lista = $("lista-pendencias");
+  const btnToggle = $("btn-toggle-pendencias");
+
+  if (!dados || !dados.total) {
+    pendenciasAberto = false;
+    banner.classList.add("hidden");
+    lista.classList.add("hidden");
+    lista.innerHTML = "";
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  const singular = dados.total === 1;
+  $("pendencias-titulo").textContent = singular
+    ? "1 atendimento anterior aguardando baixa"
+    : `${dados.total} atendimentos anteriores aguardando baixa`;
+  $("pendencias-subtitulo").textContent =
+    `Total em aberto: ${formatarMoeda(dados.valor_total)} • Dê baixa para manter os relatórios corretos.`;
+
+  btnToggle.textContent = pendenciasAberto ? "Ocultar" : "Ver pendências";
+  lista.classList.toggle("hidden", !pendenciasAberto);
+
+  lista.innerHTML = dados.itens
+    .map((ag) => {
+      const podeAlterar =
+        state.usuario.perfil !== "barbeiro" || state.usuario.barbeiro_id === ag.barbeiro_id;
+
+      const botoes = podeAlterar
+        ? `
+          <div class="ag-actions" style="border-top:none;padding-top:4px;">
+            <button type="button" class="btn btn-ok btn-sm" onclick="alterarStatus(${ag.id}, 'concluido')">✓ Concluir</button>
+            <button type="button" class="btn btn-warn btn-sm" onclick="alterarStatus(${ag.id}, 'faltou')">Faltou</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="alterarStatus(${ag.id}, 'cancelado')">Cancelar</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="irParaDataAgenda('${esc(ag.data)}')">Ver dia</button>
+          </div>`
+        : "";
+
+      return `
+        <div class="mini-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div class="ag-top">
+            <div>
+              <strong>${_formatarDataCurta(ag.data)} • ${esc(ag.hora_inicio)} – ${esc(ag.hora_fim)}</strong>
+              <div style="font-weight:700;margin-top:2px;">${esc(ag.cliente_nome)}</div>
+              <div class="muted">${esc(ag.servico_nome)} • ${formatarMoeda(ag.preco_cobrado)} • ${esc(ag.barbeiro_nome)}</div>
+            </div>
+            <span class="badge badge-${esc(ag.origem)}">${esc(ag.origem)}</span>
+          </div>
+          ${botoes}
+        </div>`;
+    })
+    .join("");
+}
+
+window.irParaDataAgenda = (dataIso) => {
+  state.dataAtual = dataIso;
+  $("agenda-data").value = dataIso;
+  $("bl-data").value = dataIso;
+  carregarAgenda();
+};
+
+$("btn-toggle-pendencias")?.addEventListener("click", () => {
+  pendenciasAberto = !pendenciasAberto;
+  const lista = $("lista-pendencias");
+  const btn = $("btn-toggle-pendencias");
+  lista.classList.toggle("hidden", !pendenciasAberto);
+  btn.textContent = pendenciasAberto ? "Ocultar" : "Ver pendências";
 });

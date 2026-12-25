@@ -1,3 +1,18 @@
+
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _env_obrigatoria(chave: str) -> str:
+    valor = os.getenv(chave, "").strip()
+    if not valor or valor.upper().startswith("TROQUE_"):
+        raise RuntimeError(
+            f"Variável {chave} não configurada no .env. Defina um valor válido antes de executar o seed."
+        )
+    return valor
+
 from decimal import Decimal
 
 from auth import gerar_hash_senha
@@ -8,12 +23,12 @@ from models import Barbearia, Barbeiro, Servico, Usuario
 def rodar_seed() -> None:
     init_db()
     with SessionLocal() as db:
-        if not db.query(Usuario).filter_by(email="admin@barberai.com").first():
+        if not db.query(Usuario).filter_by(email=_env_obrigatoria("SUPERADMIN_EMAIL").lower()).first():
             db.add(
                 Usuario(
                     nome="Super Admin",
-                    email="admin@barberai.com",
-                    senha_hash=gerar_hash_senha("admin123"),
+                    email=_env_obrigatoria("SUPERADMIN_EMAIL").lower(),
+                    senha_hash=gerar_hash_senha(_env_obrigatoria("SUPERADMIN_PASSWORD")),
                     perfil="superadmin",
                 )
             )
@@ -66,7 +81,7 @@ def rodar_seed() -> None:
 
         db.commit()
         print("Seed concluído com sucesso!")
-        print("  Super Admin: admin@barberai.com / admin123")
+        print("  Super Admin: [SUPERADMIN_EMAIL no .env] / [SUPERADMIN_PASSWORD no .env]")
         print("  Dono:        dono@barbeariamodelo.com / dono123")
         print("  Barbeiro:    carlos@barbeariamodelo.com / barbeiro123")
 

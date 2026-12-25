@@ -544,3 +544,6 @@ from superadmin_routes import (
 )
 app.add_middleware(BloqueioBarbeariaSuspensaMiddleware)
 app.include_router(superadmin_router)
+
+from pendencias_routes import router as pendencias_router
+app.include_router(pendencias_router)
