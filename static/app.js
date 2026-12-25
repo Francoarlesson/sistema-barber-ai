@@ -236,6 +236,7 @@ async function carregarAgenda() {
     renderListaAgendamentos(agenda.itens);
     renderBloqueiosResumo(bloqueios);
     carregarPendenciasAgenda();
+    atualizarAvisoConfiguracaoInicial();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -1336,4 +1337,80 @@ $("btn-toggle-pendencias")?.addEventListener("click", () => {
   const btn = $("btn-toggle-pendencias");
   lista.classList.toggle("hidden", !pendenciasAberto);
   btn.textContent = pendenciasAberto ? "Ocultar" : "Ver pendências";
+});
+
+
+// ---------- AVISO DE CONFIGURAÇÃO INICIAL (PRIMEIROS PASSOS) ----------
+function atualizarAvisoConfiguracaoInicial() {
+  const banner = $("banner-setup-inicial");
+  if (!banner) return;
+
+  if (!state.usuario || (state.usuario.perfil === "superadmin" && !state.barbeariaId)) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const qtdBarbeiros = Array.isArray(state.barbeiros) ? state.barbeiros.length : 0;
+  const qtdServicos = Array.isArray(state.servicos) ? state.servicos.length : 0;
+
+  if (qtdBarbeiros > 0 && qtdServicos > 0) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  const titulo = $("setup-titulo");
+  const desc = $("setup-descricao");
+  const pills = $("setup-pills");
+  const btnGestao = $("btn-setup-ir-gestao");
+  const ehBarbeiro = state.usuario.perfil === "barbeiro";
+
+  if (qtdBarbeiros === 0 && qtdServicos === 0) {
+    titulo.textContent = "Primeiros passos para ativar a barbearia";
+    desc.textContent = ehBarbeiro
+      ? "A barbearia ainda precisa de barbeiros e serviços cadastrados pelo dono para liberar agendamentos."
+      : "Cadastre pelo menos 1 barbeiro e 1 serviço na aba Gestão para o agente no WhatsApp começar a responder e agendar normalmente.";
+  } else if (qtdBarbeiros === 0) {
+    titulo.textContent = "Falta cadastrar pelo menos 1 barbeiro";
+    desc.textContent = ehBarbeiro
+      ? "A barbearia ainda não tem barbeiros ativos cadastrados."
+      : "Cadastre a equipe na aba Gestão para liberar horários na agenda e no WhatsApp.";
+  } else {
+    titulo.textContent = "Falta cadastrar pelo menos 1 serviço";
+    desc.textContent = ehBarbeiro
+      ? "Peça ao dono para cadastrar os serviços e preços na aba Gestão."
+      : "Cadastre os serviços (com duração e preço) na aba Gestão para o robô poder informar valores e agendar.";
+  }
+
+  pills.innerHTML = `
+    <span class="setup-pill ${qtdBarbeiros > 0 ? "setup-pill-ok" : "setup-pill-miss"}">
+      ${qtdBarbeiros > 0 ? "✓ Barbeiros cadastrados" : "• Nenhum barbeiro"}
+    </span>
+    <span class="setup-pill ${qtdServicos > 0 ? "setup-pill-ok" : "setup-pill-miss"}">
+      ${qtdServicos > 0 ? "✓ Serviços cadastrados" : "• Nenhum serviço"}
+    </span>
+  `;
+
+  const jaNaGestao = $("tab-gestao")?.classList.contains("active");
+  btnGestao?.classList.toggle("hidden", ehBarbeiro || Boolean(jaNaGestao));
+
+  banner.classList.remove("hidden");
+}
+
+if (typeof recarregarCatalogos === "function") {
+  const _origRecarregarCatalogos = recarregarCatalogos;
+  recarregarCatalogos = async function (...args) {
+    const res = await _origRecarregarCatalogos.apply(this, args);
+    atualizarAvisoConfiguracaoInicial();
+    return res;
+  };
+}
+
+$("btn-setup-ir-gestao")?.addEventListener("click", () => {
+  document.querySelector('.nav-item[data-tab="gestao"]')?.click();
+});
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setTimeout(atualizarAvisoConfiguracaoInicial, 0);
+  });
 });
