@@ -69,7 +69,8 @@ async function apiFetch(path, options = {}) {
     state.usuario?.perfil === "superadmin" &&
     state.barbeariaId &&
     !path.startsWith("/auth") &&
-    !path.startsWith("/barbearias");
+    !path.startsWith("/barbearias") &&
+    !path.startsWith("/superadmin");
 
   if (precisaBarbearia) {
     if (method === "GET" || method === "DELETE") {
@@ -93,6 +94,15 @@ async function apiFetch(path, options = {}) {
   if (resp.status === 204) return null;
 
   const data = await resp.json().catch(() => ({}));
+  if (resp.status === 403 && !path.startsWith("/auth/login") && /suspens/i.test(String(data.detail || ""))) {
+    fazerLogout();
+    const errBox = $("login-error");
+    if (errBox) {
+      errBox.textContent = data.detail;
+      errBox.classList.remove("hidden");
+    }
+    throw new Error(data.detail);
+  }
   if (!resp.ok) {
     throw new Error(data.detail || `Erro HTTP ${resp.status}`);
   }
@@ -138,13 +148,7 @@ async function carregarAmbienteAutenticado() {
   $("card-superadmin-barbearias").classList.toggle("hidden", u.perfil !== "superadmin");
 
   if (u.perfil === "superadmin") {
-    state.barbearias = await apiFetch("/barbearias");
-    const sel = $("superadmin-barbearia-select");
-    sel.innerHTML = state.barbearias
-      .map((b) => `<option value="${b.id}">${esc(b.nome)}</option>`)
-      .join("");
-    sel.classList.remove("hidden");
-    state.barbeariaId = state.barbearias[0]?.id || null;
+    await carregarBarbeariasSuperAdmin();
   } else {
     $("superadmin-barbearia-select").classList.add("hidden");
     state.barbeariaId = u.barbearia_id;
@@ -517,7 +521,7 @@ function trocarAba(tabName) {
   if (tabName === "agenda") carregarAgenda();
   if (tabName === "bloqueios") carregarBloqueiosAba();
   if (tabName === "clientes") carregarClientes($("busca-clientes").value);
-  if (tabName === "gestao") carregarStatusWhatsApp();
+  if (tabName === "gestao") { carregarStatusWhatsApp(); if (state.usuario?.perfil === "superadmin") carregarBarbeariasSuperAdmin(); }
   if (tabName === "relatorios") carregarRelatorios();
 }
 
@@ -1115,4 +1119,127 @@ $("superadmin-barbearia-select")?.addEventListener("change", () => {
   if ($("tab-relatorios")?.classList.contains("active")) {
     setTimeout(carregarRelatorios, 200);
   }
+});
+
+
+// ---------- SUPER ADMIN: GESTÃO DE BARBEARIAS (ATIVAR / SUSPENDER) ----------
+async function carregarBarbeariasSuperAdmin() {
+  if (state.usuario?.perfil !== "superadmin") return;
+  try {
+    state.barbearias = await apiFetch("/superadmin/barbearias");
+    const sel = $("superadmin-barbearia-select");
+    const existeAtual = state.barbearias.some((b) => b.id === state.barbeariaId);
+    if (!existeAtual) {
+      state.barbeariaId = state.barbearias[0]?.id || null;
+    }
+
+    sel.innerHTML = state.barbearias
+      .map(
+        (b) =>
+          `<option value="${b.id}">${esc(b.nome)}${b.ativa ? "" : " (Suspensa)"}</option>`
+      )
+      .join("");
+    if (state.barbeariaId) {
+      sel.value = String(state.barbeariaId);
+    }
+    sel.classList.remove("hidden");
+
+    renderListaBarbeariasSuperAdmin();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function renderListaBarbeariasSuperAdmin() {
+  const el = $("lista-superadmin-barbearias");
+  const resumo = $("sa-resumo-barbearias");
+  if (!el) return;
+
+  const ativas = state.barbearias.filter((b) => b.ativa).length;
+  const suspensas = state.barbearias.length - ativas;
+  if (resumo) {
+    resumo.textContent = `${state.barbearias.length} cadastrada(s) • ${ativas} ativa(s) • ${suspensas} suspensa(s)`;
+  }
+
+  if (!state.barbearias.length) {
+    el.innerHTML = `<div class="empty-state">Nenhuma barbearia cadastrada ainda.</div>`;
+    return;
+  }
+
+  el.innerHTML = state.barbearias
+    .map((b) => {
+      const selecionada = b.id === state.barbeariaId;
+      const badge = b.ativa
+        ? `<span class="badge badge-concluido">Ativa</span>`
+        : `<span class="badge badge-faltou">Suspensa</span>`;
+      const btnStatus = b.ativa
+        ? `<button type="button" class="btn btn-danger btn-sm" onclick="alternarStatusBarbearia(${b.id}, false)">Suspender</button>`
+        : `<button type="button" class="btn btn-ok btn-sm" onclick="alternarStatusBarbearia(${b.id}, true)">Ativar</button>`;
+      const btnFoco = selecionada
+        ? `<span class="badge badge-confirmado">Em foco</span>`
+        : `<button type="button" class="btn btn-ghost btn-sm" onclick="selecionarBarbeariaSuperAdmin(${b.id})">Acessar</button>`;
+
+      const donoInfo = b.dono_email
+        ? `Dono: ${esc(b.dono_nome || "")} (${esc(b.dono_email)})`
+        : "Sem dono vinculado";
+
+      return `
+        <div class="mini-item" style="align-items:flex-start;flex-wrap:wrap;gap:12px;">
+          <div style="flex:1;min-width:210px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>${esc(b.nome)}</strong>
+              ${badge}
+            </div>
+            <div class="muted">Slug: ${esc(b.slug)} • ${b.barbeiros_ativos} barbeiro(s) • ${b.total_agendamentos} agendamento(s)</div>
+            <div class="muted">${donoInfo}${b.telefone ? ` • ${esc(b.telefone)}` : ""}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+            ${btnFoco}
+            ${btnStatus}
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+window.selecionarBarbeariaSuperAdmin = async (id) => {
+  state.barbeariaId = Number(id);
+  state.filtroBarbeiroId = null;
+  const sel = $("superadmin-barbearia-select");
+  if (sel) sel.value = String(state.barbeariaId);
+  renderListaBarbeariasSuperAdmin();
+  await recarregarCatalogos();
+  await Promise.all([carregarAgenda(), carregarStatusWhatsApp()]);
+  showToast("Barbearia selecionada no painel.");
+};
+
+window.alternarStatusBarbearia = async (id, ativar) => {
+  const alvo = state.barbearias.find((b) => b.id === id);
+  const nome = alvo ? alvo.nome : `#${id}`;
+  const msgConfirm = ativar
+    ? `Reativar a barbearia "${nome}"? O painel, o agente no WhatsApp e os lembretes voltarão a funcionar imediatamente.`
+    : `Suspender a barbearia "${nome}" por inadimplência? O dono, os barbeiros, o agente no WhatsApp e os lembretes serão bloqueados na hora.`;
+
+  if (!confirm(msgConfirm)) return;
+
+  try {
+    await apiFetch(`/superadmin/barbearias/${id}/status`, {
+      method: "PATCH",
+      body: { ativa: ativar },
+    });
+    showToast(
+      ativar
+        ? `Barbearia "${nome}" reativada com sucesso.`
+        : `Barbearia "${nome}" suspensa com sucesso.`
+    );
+    await carregarBarbeariasSuperAdmin();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+$("btn-sa-atualizar-barbearias")?.addEventListener("click", carregarBarbeariasSuperAdmin);
+
+$("superadmin-barbearia-select")?.addEventListener("change", () => {
+  renderListaBarbeariasSuperAdmin();
 });

@@ -537,3 +537,10 @@ app.include_router(relatorios_router)
 
 from lembretes_routes import router as lembretes_router
 app.include_router(lembretes_router)
+
+from superadmin_routes import (
+    BloqueioBarbeariaSuspensaMiddleware,
+    router as superadmin_router,
+)
+app.add_middleware(BloqueioBarbeariaSuspensaMiddleware)
+app.include_router(superadmin_router)
