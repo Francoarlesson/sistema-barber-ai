@@ -46,16 +46,18 @@ services:
       retries: 3
     networks:
       - barber-net
+      - rede_compartilhada
 
   caddy:
     image: caddy:2-alpine
-    container_name: barber-caddy
+    container_name: vm-caddy
     restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
     environment:
       BARBER_DOMAIN: ${BARBER_DOMAIN:-localhost}
+      RAG_DOMAIN: ${RAG_DOMAIN:-localhost:8502}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -64,6 +66,7 @@ services:
       - barber-api
     networks:
       - barber-net
+      - rede_compartilhada
 
 volumes:
   barber_pgdata:
@@ -74,3 +77,6 @@ volumes:
 networks:
   barber-net:
     driver: bridge
+  rede_compartilhada:
+    external: true
+    name: agente-rag_rede_agente

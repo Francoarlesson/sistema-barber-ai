@@ -1,7 +1,13 @@
 .venv/
+.git/
+.gitignore
+.env
+.env.*
 __pycache__/
 *.pyc
-.git/
-.env
-.env.production
+*.pyo
 *.log
+*.sqlite3
+*.db
+.vscode/
+.pytest_cache/

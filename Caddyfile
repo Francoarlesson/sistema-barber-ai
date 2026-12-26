@@ -2,3 +2,8 @@
     encode gzip
     reverse_proxy barber-api:8001
 }
+
+{$RAG_DOMAIN:localhost:8502} {
+    encode gzip
+    reverse_proxy agente_streamlit:8501
+}
