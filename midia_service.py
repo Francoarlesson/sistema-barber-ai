@@ -3,8 +3,8 @@ import os
 from typing import Any, Optional
 
 from dotenv import load_dotenv
-from google import genai
 from google.genai import types
+from gemini_resiliente import chamar_generate_content_resiliente
 
 load_dotenv(".env")
 
@@ -108,10 +108,10 @@ def transcrever_audio_base64(base64_str: str, mime_type: str = "audio/ogg") -> O
         return None
 
     mime_limpo = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
-    client = genai.Client(api_key=GEMINI_API_KEY)
-
-    resp = client.models.generate_content(
-        model=GEMINI_AUDIO_MODEL,
+    resp = chamar_generate_content_resiliente(
+        api_key=GEMINI_API_KEY,
+        modelo_principal=GEMINI_AUDIO_MODEL,
+        contexto="AUDIO",
         contents=[
             types.Part.from_bytes(data=audio_bytes, mime_type=mime_limpo),
             (

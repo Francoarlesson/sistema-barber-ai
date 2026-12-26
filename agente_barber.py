@@ -10,6 +10,7 @@ from google.genai import types
 from sqlalchemy.orm import Session
 
 import agenda_service
+from gemini_resiliente import ErroGeminiIndisponivel, executar_com_retry_e_fallback
 from notificacoes_service import notificar_cancelamento_por_agendamento
 from agenda_service import ErroAgenda, agora_local, normalizar_telefone
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
@@ -385,18 +386,30 @@ def processar_mensagem_agente(
 
     tools = _criar_ferramentas(db, barbearia.id, tel_limpo)
     client = genai.Client(api_key=api_key)
+    system_instruction = _montar_system_prompt(barbearia, cliente_cadastrado)
+    msg_limpa = mensagem.strip()
 
-    chat = client.chats.create(
-        model=os.getenv("GEMINI_MODEL", GEMINI_MODEL),
-        config=types.GenerateContentConfig(
-            system_instruction=_montar_system_prompt(barbearia, cliente_cadastrado),
-            tools=tools,
-            temperature=0.2,
-        ),
-        history=contents_hist,
-    )
+    def _chamar_chat(modelo_nome: str):
+        chat = client.chats.create(
+            model=modelo_nome,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                tools=tools,
+                temperature=0.2,
+            ),
+            history=list(contents_hist),
+        )
+        return chat.send_message(msg_limpa)
 
-    resposta = chat.send_message(mensagem.strip())
+    try:
+        resposta = executar_com_retry_e_fallback(
+            _chamar_chat,
+            modelo_principal=os.getenv("GEMINI_MODEL", GEMINI_MODEL),
+            contexto="BARBER-IA",
+        )
+    except ErroGeminiIndisponivel as exc:
+        print(f"[BARBER-IA] Todos os modelos indisponíveis para {tel_limpo}: {exc.erro_original}")
+        return str(exc)
     texto_final = (resposta.text or "").strip()
     if not texto_final:
         texto_final = "Desculpe, não consegui processar agora. Pode repetir o que você precisa?"
