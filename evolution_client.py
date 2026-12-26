@@ -57,6 +57,7 @@ class EvolutionClient:
             "instanceName": instancia,
             "integration": "WHATSAPP-BAILEYS",
             "qrcode": True,
+            "groupsIgnore": True,
         }
         if webhook_url:
             payload["webhook"] = {
@@ -108,3 +109,15 @@ class EvolutionClient:
             f"/chat/getBase64FromMediaMessage/{instancia}",
             payload,
         )
+
+    async def configurar_settings(self, instancia: str, groups_ignore: bool = True) -> dict:
+        payload = {
+            "rejectCall": False,
+            "msgCall": "",
+            "groupsIgnore": groups_ignore,
+            "alwaysOnline": False,
+            "readMessages": False,
+            "readStatus": False,
+            "syncFullHistory": False,
+        }
+        return await self._request("POST", f"/settings/set/{instancia}", payload)
