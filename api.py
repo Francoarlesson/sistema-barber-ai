@@ -547,3 +547,6 @@ app.include_router(superadmin_router)
 
 from pendencias_routes import router as pendencias_router
 app.include_router(pendencias_router)
+
+from notificacoes_routes import router as notificacoes_router
+app.include_router(notificacoes_router)

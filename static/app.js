@@ -245,6 +245,7 @@ async function carregarAgenda() {
     renderListaAgendamentos(agenda.itens);
     renderBloqueiosResumo(bloqueios);
     carregarPendenciasAgenda();
+    carregarNotificacoesPainel(false);
     atualizarAvisoConfiguracaoInicial();
   } catch (err) {
     showToast(err.message, true);
@@ -1423,3 +1424,115 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     setTimeout(atualizarAvisoConfiguracaoInicial, 0);
   });
 });
+
+
+// ---------- NOTIFICAÇÕES DE CANCELAMENTO NO PAINEL ----------
+const _notifsConhecidas = new Set();
+let _notifsPrimeiraCarga = true;
+
+async function carregarNotificacoesPainel(modoPolling = false) {
+  const banner = $("banner-notificacoes");
+  if (!banner) return;
+
+  if (!state.usuario || (state.usuario.perfil === "superadmin" && !state.barbeariaId)) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  try {
+    const dados = await apiFetch("/notificacoes");
+    const itens = Array.isArray(dados?.itens) ? dados.itens : [];
+
+    let temNova = false;
+    for (const n of itens) {
+      if (!_notifsConhecidas.has(n.id)) {
+        _notifsConhecidas.add(n.id);
+        if (!_notifsPrimeiraCarga) {
+          temNova = true;
+        }
+      }
+    }
+    _notifsPrimeiraCarga = false;
+
+    renderNotificacoesPainel(itens);
+
+    if (temNova && modoPolling) {
+      const ultima = itens[0];
+      showToast(
+        `Cancelamento: ${ultima.cliente_nome} (${ultima.data_br} às ${ultima.hora_inicio})`,
+        true
+      );
+      if ($("tab-agenda")?.classList.contains("active")) {
+        carregarAgenda();
+      }
+    }
+  } catch {
+    // Silencioso em falhas momentâneas de rede durante polling
+  }
+}
+
+function renderNotificacoesPainel(itens) {
+  const banner = $("banner-notificacoes");
+  const lista = $("lista-notificacoes");
+  if (!banner || !lista) return;
+
+  if (!itens.length) {
+    banner.classList.add("hidden");
+    lista.innerHTML = "";
+    return;
+  }
+
+  banner.classList.remove("hidden");
+  $("notif-titulo").textContent =
+    itens.length === 1
+      ? "1 agendamento cancelado pelo WhatsApp"
+      : `${itens.length} agendamentos cancelados pelo WhatsApp`;
+  $("notif-subtitulo").textContent = "O horário já foi liberado novamente na agenda.";
+
+  lista.innerHTML = itens
+    .map(
+      (n) => `
+      <div class="mini-item" style="align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="flex:1;min-width:210px;">
+          <strong>${esc(n.data_br)} às ${esc(n.hora_inicio)}</strong> • ${esc(n.cliente_nome)}
+          <div class="muted">${esc(n.servico_nome)} • Barbeiro: ${esc(n.barbeiro_nome)} • cancelado às ${esc(n.criado_hora)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" onclick="verDiaCancelamento('${esc(n.data)}')">Ver dia</button>
+          <button type="button" class="btn btn-ok btn-sm" onclick="marcarNotificacaoLida('${esc(n.id)}')">Ciente</button>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+window.verDiaCancelamento = (dataIso) => {
+  document.querySelector('.nav-item[data-tab="agenda"]')?.click();
+  if (typeof irParaDataAgenda === "function") {
+    irParaDataAgenda(dataIso);
+  }
+};
+
+window.marcarNotificacaoLida = async (id) => {
+  try {
+    await apiFetch("/notificacoes/ler", { method: "POST", body: { ids: [id] } });
+    await carregarNotificacoesPainel(false);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+$("btn-notif-limpar-todas")?.addEventListener("click", async () => {
+  try {
+    await apiFetch("/notificacoes/ler", { method: "POST", body: {} });
+    await carregarNotificacoesPainel(false);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+setInterval(() => {
+  if (!document.hidden && state.usuario) {
+    carregarNotificacoesPainel(true);
+  }
+}, 30000);

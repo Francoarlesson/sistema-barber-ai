@@ -10,6 +10,7 @@ from google.genai import types
 from sqlalchemy.orm import Session
 
 import agenda_service
+from notificacoes_service import notificar_cancelamento_por_agendamento
 from agenda_service import ErroAgenda, agora_local, normalizar_telefone
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
 
@@ -331,6 +332,14 @@ def _criar_ferramentas(
                 agendamento_id=int(agendamento_id),
                 novo_status="cancelado",
             )
+            try:
+                notificar_cancelamento_por_agendamento(
+                    db=db,
+                    agendamento_id=int(agendamento_id),
+                    origem_cancelamento="whatsapp_ia",
+                )
+            except Exception as notif_exc:
+                print(f"[NOTIF] Erro ao disparar alerta de cancelamento #{agendamento_id}: {notif_exc}")
             return {"ok": True, "agendamento": ag}
         except ErroAgenda as e:
             return {"ok": False, "erro": e.mensagem}
