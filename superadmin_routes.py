@@ -210,3 +210,96 @@ def alterar_status_barbearia(
         "nome": barbearia.nome,
         "ativa": bool(barbearia.ativa),
     }
+
+from fastapi import Query
+
+
+@router.delete("/barbearias/{barbearia_id}")
+async def excluir_barbearia(
+    barbearia_id: int,
+    confirmar_slug: str = Query(..., min_length=1),
+    _: Usuario = Depends(exigir_perfis("superadmin")),
+    db: Session = Depends(get_db),
+):
+    import os
+    import redis
+    from evolution_client import EvolutionClient
+    from models import Agendamento, Barbeiro, BloqueioAgenda, Cliente, Servico
+
+    barbearia = db.get(Barbearia, barbearia_id)
+    if not barbearia:
+        raise HTTPException(status_code=404, detail="Barbearia não encontrada.")
+
+    if barbearia.ativa:
+        raise HTTPException(
+            status_code=400,
+            detail="Suspenda a barbearia antes de excluí-la definitivamente.",
+        )
+
+    slug_real = (barbearia.slug or "").strip()
+    if confirmar_slug.strip().lower() != slug_real.lower():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Confirmação inválida. Digite o slug exato: {slug_real}",
+        )
+
+    nome_barbearia = barbearia.nome
+    instancia = (barbearia.evolution_instance or slug_real).strip()
+
+    # Protege contas superadmin caso alguma esteja apontando para esta barbearia
+    db.query(Usuario).filter(
+        Usuario.barbearia_id == barbearia_id,
+        Usuario.perfil == "superadmin",
+    ).update({Usuario.barbearia_id: None}, synchronize_session=False)
+
+    # Exclusão em ordem segura (Agendamento.servico_id usa ondelete=RESTRICT)
+    db.query(Agendamento).filter(Agendamento.barbearia_id == barbearia_id).delete(synchronize_session=False)
+    db.query(BloqueioAgenda).filter(BloqueioAgenda.barbearia_id == barbearia_id).delete(synchronize_session=False)
+    db.query(Usuario).filter(
+        Usuario.barbearia_id == barbearia_id,
+        Usuario.perfil != "superadmin",
+    ).delete(synchronize_session=False)
+    db.query(Barbeiro).filter(Barbeiro.barbearia_id == barbearia_id).delete(synchronize_session=False)
+    db.query(Servico).filter(Servico.barbearia_id == barbearia_id).delete(synchronize_session=False)
+    db.query(Cliente).filter(Cliente.barbearia_id == barbearia_id).delete(synchronize_session=False)
+    db.delete(barbearia)
+    db.commit()
+
+    # Limpeza no Redis (melhor esforço: não impede a exclusão se o Redis estiver indisponível)
+    redis_removidas = 0
+    try:
+        redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/1")
+        r = redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=1.5)
+        padroes = [f"*:{barbearia_id}:*", f"*:{barbearia_id}", f"*_{barbearia_id}_*"]
+        if instancia:
+            padroes.append(f"*:{instancia}:*")
+        chaves = set()
+        for padrao in padroes:
+            for k in r.scan_iter(match=padrao):
+                chaves.add(k)
+        if chaves:
+            redis_removidas = int(r.delete(*chaves))
+    except Exception as exc:
+        print(f"[SUPERADMIN] Aviso ao limpar Redis da barbearia {barbearia_id}: {exc}")
+
+    # Limpeza na Evolution API (melhor esforço: ignora se a instância não existir)
+    evolution_removida = False
+    detalhe_evolution = "Sem instância vinculada."
+    if instancia:
+        try:
+            await EvolutionClient().excluir_instancia(instancia)
+            evolution_removida = True
+            detalhe_evolution = f"Instância '{instancia}' removida da Evolution API."
+        except Exception as exc:
+            detalhe_evolution = f"Instância '{instancia}' não encontrada ou já removida ({exc})."
+            print(f"[SUPERADMIN] Aviso ao remover instância {instancia}: {exc}")
+
+    return {
+        "ok": True,
+        "barbearia_id": barbearia_id,
+        "nome": nome_barbearia,
+        "slug": slug_real,
+        "redis_chaves_removidas": redis_removidas,
+        "evolution_removida": evolution_removida,
+        "detalhe_evolution": detalhe_evolution,
+    }

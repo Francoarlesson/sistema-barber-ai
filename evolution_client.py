@@ -86,6 +86,13 @@ class EvolutionClient:
     async def desconectar(self, instancia: str) -> dict:
         return await self._request("DELETE", f"/instance/logout/{instancia}")
 
+    async def excluir_instancia(self, instancia: str) -> dict:
+        try:
+            await self.desconectar(instancia)
+        except Exception:
+            pass
+        return await self._request("DELETE", f"/instance/delete/{instancia}")
+
     async def enviar_texto(self, instancia: str, numero: str, texto: str) -> dict:
         texto = limpar_formatacao_whatsapp(texto)
         payload = {

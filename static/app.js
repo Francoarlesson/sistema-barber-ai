@@ -1187,6 +1187,9 @@ function renderListaBarbeariasSuperAdmin() {
       const btnStatus = b.ativa
         ? `<button type="button" class="btn btn-danger btn-sm" onclick="alternarStatusBarbearia(${b.id}, false)">Suspender</button>`
         : `<button type="button" class="btn btn-ok btn-sm" onclick="alternarStatusBarbearia(${b.id}, true)">Ativar</button>`;
+      const btnExcluir = b.ativa
+        ? ""
+        : `<button type="button" class="btn btn-danger btn-sm" onclick="excluirBarbeariaSuperAdmin(${b.id})">Excluir</button>`;
       const btnFoco = selecionada
         ? `<span class="badge badge-confirmado">Em foco</span>`
         : `<button type="button" class="btn btn-ghost btn-sm" onclick="selecionarBarbeariaSuperAdmin(${b.id})">Acessar</button>`;
@@ -1208,6 +1211,7 @@ function renderListaBarbeariasSuperAdmin() {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
             ${btnFoco}
             ${btnStatus}
+            ${btnExcluir}
           </div>
         </div>`;
     })
@@ -1245,6 +1249,48 @@ window.alternarStatusBarbearia = async (id, ativar) => {
         : `Barbearia "${nome}" suspensa com sucesso.`
     );
     await carregarBarbeariasSuperAdmin();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+window.excluirBarbeariaSuperAdmin = async (id) => {
+  const alvo = state.barbearias.find((b) => b.id === id);
+  if (!alvo) return;
+
+  if (alvo.ativa) {
+    showToast("Suspenda a barbearia antes de excluí-la definitivamente.", true);
+    return;
+  }
+
+  const digitado = prompt(
+    `ATENÇÃO: exclusão DEFINITIVA de "${alvo.nome}".\n\n` +
+      `Todos os barbeiros, serviços, clientes, agendamentos, usuários e a instância do WhatsApp serão removidos permanentemente.\n\n` +
+      `Para confirmar, digite o slug exato da barbearia:\n${alvo.slug}`
+  );
+  if (digitado === null) return;
+
+  if (digitado.trim().toLowerCase() !== String(alvo.slug || "").trim().toLowerCase()) {
+    showToast(`Slug incorreto. Exclusão cancelada (esperado: ${alvo.slug}).`, true);
+    return;
+  }
+
+  const eraFoco = state.barbeariaId === id;
+  try {
+    await apiFetch(
+      `/superadmin/barbearias/${id}?confirmar_slug=${encodeURIComponent(digitado.trim())}`,
+      { method: "DELETE" }
+    );
+    showToast(`Barbearia "${alvo.nome}" excluída definitivamente.`);
+    if (eraFoco) {
+      state.barbeariaId = null;
+      state.filtroBarbeiroId = null;
+    }
+    await carregarBarbeariasSuperAdmin();
+    if (eraFoco && state.barbeariaId) {
+      await recarregarCatalogos();
+      await Promise.all([carregarAgenda(), carregarStatusWhatsApp()]);
+    }
   } catch (err) {
     showToast(err.message, true);
   }
