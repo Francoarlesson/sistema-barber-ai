@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional, TypeVar
 
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 
 load_dotenv(".env")
 
@@ -14,6 +15,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
 GEMINI_MAX_TENTATIVAS = int(os.getenv("GEMINI_MAX_TENTATIVAS", "3"))
+GEMINI_TIMEOUT_SEGUNDOS = int(os.getenv("GEMINI_TIMEOUT_SEGUNDOS", "25"))
 
 MENSAGEM_GEMINI_INDISPONIVEL = (
     "Nosso atendimento automático teve uma breve instabilidade agora. 😅\n\n"
@@ -72,7 +74,7 @@ def eh_erro_transitorio(exc: Exception) -> bool:
     except (TypeError, ValueError):
         pass
 
-    texto = str(exc).lower()
+    texto = f"{type(exc).__name__} {exc}".lower()
     return any(termo in texto for termo in _TERMOS_TRANSITORIOS)
 
 
@@ -84,7 +86,7 @@ def eh_erro_modelo_invalido(exc: Exception) -> bool:
     except (TypeError, ValueError):
         pass
     texto = str(exc).lower()
-    return "404" in texto or "not_found" in texto or "not found" in texto
+    return "404 not_found" in texto or "not_found" in texto or "is not found" in texto
 
 
 def executar_com_retry_e_fallback(
@@ -119,7 +121,7 @@ def executar_com_retry_e_fallback(
 
                 # Se o modelo não existe (404), pula direto para o próximo fallback
                 if eh_erro_modelo_invalido(exc):
-                    print(f"[{contexto}] Modelo {modelo} indisponível (404). Tentando próximo fallback...")
+                    print(f"[{contexto}] Modelo {modelo} indisponível (404): {exc}. Tentando próximo fallback...")
                     break
 
                 if not eh_erro_transitorio(exc):
@@ -141,6 +143,22 @@ def executar_com_retry_e_fallback(
     raise ErroGeminiIndisponivel(MENSAGEM_GEMINI_INDISPONIVEL, erro_original=ultimo_erro)
 
 
+
+def criar_client_gemini(
+    api_key: Optional[str] = None,
+    timeout_segundos: Optional[int] = None,
+) -> genai.Client:
+    chave = api_key or os.getenv("GEMINI_API_KEY", GEMINI_API_KEY)
+    seg = max(5, int(timeout_segundos or os.getenv("GEMINI_TIMEOUT_SEGUNDOS", str(GEMINI_TIMEOUT_SEGUNDOS))))
+    try:
+        return genai.Client(
+            api_key=chave,
+            http_options=types.HttpOptions(timeout=seg * 1000),
+        )
+    except Exception:
+        return genai.Client(api_key=chave)
+
+
 def chamar_generate_content_resiliente(
     *,
     contents: Any,
@@ -149,8 +167,7 @@ def chamar_generate_content_resiliente(
     api_key: Optional[str] = None,
     contexto: str = "GEMINI",
 ) -> Any:
-    chave = api_key or os.getenv("GEMINI_API_KEY", GEMINI_API_KEY)
-    client = genai.Client(api_key=chave)
+    client = criar_client_gemini(api_key=api_key)
 
     def _exec(modelo: str):
         kwargs: dict[str, Any] = {"model": modelo, "contents": contents}

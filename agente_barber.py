@@ -10,7 +10,7 @@ from google.genai import types
 from sqlalchemy.orm import Session
 
 import agenda_service
-from gemini_resiliente import ErroGeminiIndisponivel, executar_com_retry_e_fallback
+from gemini_resiliente import ErroGeminiIndisponivel, criar_client_gemini, executar_com_retry_e_fallback
 from notificacoes_service import notificar_cancelamento_por_agendamento
 from agenda_service import ErroAgenda, agora_local, normalizar_telefone
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
@@ -385,7 +385,7 @@ def processar_mensagem_agente(
     ]
 
     tools = _criar_ferramentas(db, barbearia.id, tel_limpo)
-    client = genai.Client(api_key=api_key)
+    client = criar_client_gemini(api_key=api_key)
     system_instruction = _montar_system_prompt(barbearia, cliente_cadastrado)
     msg_limpa = mensagem.strip()
 
