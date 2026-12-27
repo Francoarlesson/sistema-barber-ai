@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from agente_barber import processar_mensagem_agente
 from database import SessionLocal
 from evolution_client import EvolutionClient
+from expediente_service import verificar_status_expediente
 from midia_service import (
     MAX_AUDIO_SEGUNDOS,
     MENSAGEM_AUDIO_ERRO,
@@ -26,12 +27,15 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/1")
 PAUSA_HUMANA_MINUTOS = int(os.getenv("PAUSA_HUMANA_MINUTOS", "30"))
 DEBOUNCE_SEGUNDOS = int(os.getenv("DEBOUNCE_SEGUNDOS", "4"))
 COOLDOWN_AVISO_MIDIA_SEGUNDOS = int(os.getenv("COOLDOWN_AVISO_MIDIA_SEGUNDOS", "15"))
+AVISO_FORA_EXPEDIENTE_ATIVO = os.getenv("AVISO_FORA_EXPEDIENTE_ATIVO", "true").strip().lower() in {"1", "true", "sim", "yes", "on"}
+COOLDOWN_AVISO_FECHADO_HORAS = int(os.getenv("COOLDOWN_AVISO_FECHADO_HORAS", "6"))
 
 _MEM_BUFFER: dict[str, list[str]] = {}
 _MEM_TOKEN: dict[str, str] = {}
 _MEM_PAUSA: dict[str, float] = {}
 _MEM_BOT_IDS: dict[str, float] = {}
 _MEM_AVISO_MIDIA: dict[str, float] = {}
+_MEM_AVISO_FECHADO: dict[str, float] = {}
 
 
 def _get_redis() -> Optional[redis.Redis]:
@@ -112,6 +116,25 @@ def _pode_enviar_aviso_midia(
     if _MEM_AVISO_MIDIA.get(chave, 0) > agora:
         return False
     _MEM_AVISO_MIDIA[chave] = agora + cooldown_seg
+    return True
+
+
+def _pode_enviar_aviso_fechado(
+    barbearia_id: int,
+    telefone: str,
+    cooldown_horas: int = COOLDOWN_AVISO_FECHADO_HORAS,
+) -> bool:
+    if not AVISO_FORA_EXPEDIENTE_ATIVO:
+        return False
+    cooldown_seg = max(60, cooldown_horas * 3600)
+    chave = f"barber:aviso_fechado:{barbearia_id}:{telefone}"
+    r = _get_redis()
+    if r:
+        return bool(r.set(chave, "1", nx=True, ex=cooldown_seg))
+    agora = time.time()
+    if _MEM_AVISO_FECHADO.get(chave, 0) > agora:
+        return False
+    _MEM_AVISO_FECHADO[chave] = agora + cooldown_seg
     return True
 
 
@@ -236,13 +259,19 @@ async def _aguardar_e_responder(
             barbearia = db.get(Barbearia, barbearia_id)
             if not barbearia or not barbearia.ativa:
                 return ""
-            return processar_mensagem_agente(
+            resposta_ia = processar_mensagem_agente(
                 db=db,
                 barbearia=barbearia,
                 telefone=telefone,
                 mensagem=texto_combinado,
                 nome_contato=nome_contato,
             )
+            if not resposta_ia:
+                return ""
+            aberta, aviso_fechado = verificar_status_expediente(db, barbearia)
+            if not aberta and aviso_fechado and _pode_enviar_aviso_fechado(barbearia_id, telefone):
+                return f"{aviso_fechado}\n\n{resposta_ia}"
+            return resposta_ia
 
     try:
         resposta = await asyncio.to_thread(_executar_ia)
