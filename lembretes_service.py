@@ -8,8 +8,12 @@ from dotenv import load_dotenv
 
 from agenda_service import agora_local, normalizar_telefone
 from database import SessionLocal
-from evolution_client import EvolutionClient
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
+from whatsapp_provider import (
+    enviar_template_provedor,
+    enviar_texto_provedor,
+    extrair_config_provedor,
+)
 from whatsapp_service import _marcar_envio_bot
 
 load_dotenv()
@@ -91,16 +95,26 @@ def listar_lembretes_pendentes(
         pendentes = []
         for ag, barb_shop, barbeiro, cliente, servico in query.all():
             destino = _formatar_destino_whatsapp(cliente.telefone)
+            provider = (getattr(barb_shop, "whatsapp_provider", None) or "evolution").strip().lower()
             instancia = barb_shop.evolution_instance or barb_shop.slug
-            if not destino or not instancia:
+
+            if not destino:
                 continue
+            if provider == "meta":
+                if not barb_shop.meta_phone_number_id or not barb_shop.meta_access_token_enc:
+                    continue
+            elif not instancia:
+                continue
+
             pendentes.append(
                 {
                     "agendamento_id": ag.id,
                     "barbearia_id": barb_shop.id,
                     "barbearia_nome": barb_shop.nome,
                     "endereco": barb_shop.endereco,
+                    "provider": provider,
                     "instancia": instancia,
+                    "meta_template_lembrete": getattr(barb_shop, "meta_template_lembrete", None),
                     "cliente_nome": cliente.nome,
                     "destino": destino,
                     "barbeiro_nome": barbeiro.nome,
@@ -130,7 +144,6 @@ async def executar_ciclo_lembretes(
             "itens": pendentes,
         }
 
-    evo = EvolutionClient()
     enviados = 0
     erros: list[dict] = []
 
@@ -139,17 +152,37 @@ async def executar_ciclo_lembretes(
         if not _adquirir_trava(ag_id):
             continue
 
-        texto = _montar_texto_lembrete(item)
-        instancia = item["instancia"]
         destino = item["destino"]
-
-        # Marca envio do bot antes para o webhook não ativar pausa humana
-        _marcar_envio_bot(instancia, destino)
         try:
-            resp = await evo.enviar_texto(instancia, destino, texto)
-            sent_id = resp.get("key", {}).get("id") if isinstance(resp, dict) else None
-            if sent_id:
-                _marcar_envio_bot(instancia, destino, sent_id)
+            with SessionLocal() as db:
+                barb_shop = db.get(Barbearia, item["barbearia_id"])
+                if not barb_shop or not barb_shop.ativa:
+                    continue
+                config = extrair_config_provedor(barb_shop)
+
+            if not config.is_meta and config.evolution_instance:
+                _marcar_envio_bot(config.evolution_instance, destino)
+
+            if config.is_meta and config.meta_template_lembrete:
+                resp = await enviar_template_provedor(
+                    config=config,
+                    destino=destino,
+                    template_name=config.meta_template_lembrete,
+                    body_params=[
+                        item["cliente_nome"],
+                        item["barbearia_nome"],
+                        item["servico_nome"],
+                        item["barbeiro_nome"],
+                        item["hora_inicio"],
+                    ],
+                )
+            else:
+                texto = _montar_texto_lembrete(item)
+                resp = await enviar_texto_provedor(config, destino, texto)
+
+            sent_id = resp.get("message_id")
+            if not config.is_meta and sent_id and config.evolution_instance:
+                _marcar_envio_bot(config.evolution_instance, destino, sent_id)
 
             with SessionLocal() as db:
                 ag = db.get(Agendamento, ag_id)
@@ -158,7 +191,10 @@ async def executar_ciclo_lembretes(
                     db.commit()
 
             enviados += 1
-            print(f"[LEMBRETE] Enviado para {item['cliente_nome']} ({destino}) - {item['hora_inicio']}")
+            print(
+                f"[LEMBRETE] Enviado via {resp['provider']} para "
+                f"{item['cliente_nome']} ({destino}) - {item['hora_inicio']}"
+            )
         except Exception as exc:
             msg_erro = str(exc)
             print(f"[LEMBRETE] Falha no agendamento #{ag_id} ({destino}): {msg_erro}")

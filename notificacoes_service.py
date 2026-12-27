@@ -5,21 +5,19 @@ import time
 import uuid
 from typing import Optional
 
-import httpx
 import redis
 from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 
 from agenda_service import agora_local, normalizar_telefone
-from formatacao_whatsapp import limpar_formatacao_whatsapp
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
+from whatsapp_provider import ProviderConfig, enviar_texto_provedor_sync, extrair_config_provedor
 
 load_dotenv(".env")
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/1")
-EVOLUTION_API_URL = os.getenv("EVOLUTION_API_URL", "http://localhost:8080").rstrip("/")
-EVOLUTION_API_KEY = os.getenv("EVOLUTION_API_KEY", "")
 NOTIFICAR_WHATSAPP_CANCELAMENTO = os.getenv("NOTIFICAR_WHATSAPP_CANCELAMENTO", "true").lower() == "true"
+NOTIFICAR_WHATSAPP_TRANSBORDO = os.getenv("NOTIFICAR_WHATSAPP_TRANSBORDO", "true").lower() == "true"
 
 TTL_NOTIFICACOES_SEG = 48 * 3600
 TTL_LIDAS_SEG = 7 * 24 * 3600
@@ -46,35 +44,26 @@ def _formatar_destino_whatsapp(telefone: Optional[str]) -> Optional[str]:
     return digitos
 
 
-def _enviar_whatsapp_background(instancia: str, destino: str, texto: str) -> None:
-    if not NOTIFICAR_WHATSAPP_CANCELAMENTO or not instancia or not destino:
+def _enviar_whatsapp_background(config: ProviderConfig, destino: str, texto: str, contexto: str = "alerta") -> None:
+    if not destino:
         return
 
-    texto_limpo = limpar_formatacao_whatsapp(texto)
     try:
         from whatsapp_service import _marcar_envio_bot
     except Exception:
         _marcar_envio_bot = None
 
-    if _marcar_envio_bot:
-        _marcar_envio_bot(instancia, destino)
+    if not config.is_meta and _marcar_envio_bot and config.evolution_instance:
+        _marcar_envio_bot(config.evolution_instance, destino)
 
-    url = f"{EVOLUTION_API_URL}/message/sendText/{instancia}"
-    headers = {
-        "apikey": EVOLUTION_API_KEY,
-        "Content-Type": "application/json",
-    }
     try:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, headers=headers, json={"number": destino, "text": texto_limpo})
-            resp.raise_for_status()
-            data = resp.json() if resp.content else {}
-            sent_id = data.get("key", {}).get("id") if isinstance(data, dict) else None
-            if sent_id and _marcar_envio_bot:
-                _marcar_envio_bot(instancia, destino, sent_id)
-        print(f"[NOTIF] Alerta de cancelamento enviado via WhatsApp para {destino}")
+        res = enviar_texto_provedor_sync(config, destino, texto)
+        sent_id = res.get("message_id")
+        if not config.is_meta and sent_id and _marcar_envio_bot and config.evolution_instance:
+            _marcar_envio_bot(config.evolution_instance, destino, sent_id)
+        print(f"[NOTIF] Alerta ({contexto}) enviado via {res['provider']} para {destino}")
     except Exception as exc:
-        print(f"[NOTIF] Falha ao enviar alerta de cancelamento para {destino}: {exc}")
+        print(f"[NOTIF] Falha ao enviar alerta ({contexto}) para {destino}: {exc}")
 
 
 def _salvar_notificacao_painel(barbearia_id: int, notif: dict) -> None:
@@ -136,24 +125,83 @@ def notificar_cancelamento_por_agendamento(
 
     _salvar_notificacao_painel(barb_shop.id, notif)
 
-    # Prioriza o WhatsApp do barbeiro; se não tiver telefone cadastrado, avisa o número da barbearia
-    instancia = barb_shop.evolution_instance or barb_shop.slug
     destino = _formatar_destino_whatsapp(barbeiro.telefone) or _formatar_destino_whatsapp(barb_shop.telefone)
+    if NOTIFICAR_WHATSAPP_CANCELAMENTO and destino:
+        try:
+            config = extrair_config_provedor(barb_shop)
+            texto_alerta = (
+                f"⚠️ *Agendamento cancelado pelo cliente*\n\n"
+                f"• Barbeiro: {barbeiro.nome}\n"
+                f"• Cliente: {cliente.nome}\n"
+                f"• Serviço: {servico.nome}\n"
+                f"• Data: *{data_br} às {hora_ini}*\n\n"
+                f"O horário já foi liberado automaticamente na agenda."
+            )
+            threading.Thread(
+                target=_enviar_whatsapp_background,
+                args=(config, destino, texto_alerta, "cancelamento"),
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            print(f"[NOTIF] Erro ao preparar alerta de cancelamento: {exc}")
 
-    if instancia and destino:
-        texto_alerta = (
-            f"⚠️ *Agendamento cancelado pelo cliente*\n\n"
-            f"• Barbeiro: {barbeiro.nome}\n"
-            f"• Cliente: {cliente.nome}\n"
-            f"• Serviço: {servico.nome}\n"
-            f"• Data: *{data_br} às {hora_ini}*\n\n"
-            f"O horário já foi liberado automaticamente na agenda."
-        )
-        threading.Thread(
-            target=_enviar_whatsapp_background,
-            args=(instancia, destino, texto_alerta),
-            daemon=True,
-        ).start()
+    return notif
+
+
+def notificar_transferencia_humano(
+    barbearia: Barbearia,
+    telefone_cliente: str,
+    nome_cliente: Optional[str],
+    motivo: str,
+    resumo: str = "",
+) -> dict:
+    """Registra pedido de atendimento humano no painel e avisa o número da barbearia."""
+    agora = agora_local()
+    cliente_exibicao = (nome_cliente or "Cliente").strip()
+    notif = {
+        "id": uuid.uuid4().hex[:12],
+        "tipo": "atendimento_humano",
+        "agendamento_id": None,
+        "barbearia_id": barbearia.id,
+        "barbeiro_id": None,
+        "barbeiro_nome": "Recepção / Dono",
+        "cliente_nome": cliente_exibicao,
+        "cliente_telefone": telefone_cliente,
+        "servico_nome": motivo.strip() or "Atendimento humano solicitado",
+        "resumo": resumo.strip(),
+        "preco_cobrado": 0.0,
+        "data": agora.strftime("%Y-%m-%d"),
+        "data_br": agora.strftime("%d/%m/%Y"),
+        "hora_inicio": agora.strftime("%H:%M"),
+        "origem_cancelamento": "transbordo_ia",
+        "criado_em": agora.isoformat(timespec="seconds"),
+        "criado_hora": agora.strftime("%H:%M"),
+        "criado_ts": int(time.time()),
+    }
+
+    _salvar_notificacao_painel(barbearia.id, notif)
+
+    destino = _formatar_destino_whatsapp(barbearia.telefone)
+    if NOTIFICAR_WHATSAPP_TRANSBORDO and destino and destino != _formatar_destino_whatsapp(telefone_cliente):
+        try:
+            config = extrair_config_provedor(barbearia)
+            bloco_resumo = f"\n• Resumo: {resumo.strip()}" if resumo.strip() else ""
+            texto_alerta = (
+                f"🙋 *Solicitação de atendimento humano*\n\n"
+                f"• Cliente: {cliente_exibicao}\n"
+                f"• WhatsApp: {telefone_cliente}\n"
+                f"• Motivo: {motivo.strip() or 'Solicitado pelo cliente'}"
+                f"{bloco_resumo}\n\n"
+                f"A IA foi pausada automaticamente para este número. "
+                f"Quando finalizar o atendimento, retome a IA pelo painel."
+            )
+            threading.Thread(
+                target=_enviar_whatsapp_background,
+                args=(config, destino, texto_alerta, "transbordo"),
+                daemon=True,
+            ).start()
+        except Exception as exc:
+            print(f"[NOTIF] Erro ao preparar alerta de atendimento humano: {exc}")
 
     return notif
 
@@ -193,7 +241,7 @@ def listar_notificacoes_nao_lidas(
     for n in todas:
         if n.get("id") in lidas:
             continue
-        if barbeiro_id is not None and n.get("barbeiro_id") != barbeiro_id:
+        if barbeiro_id is not None and n.get("barbeiro_id") not in (None, barbeiro_id):
             continue
         nao_lidas.append(n)
 
