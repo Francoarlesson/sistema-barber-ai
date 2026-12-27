@@ -258,22 +258,83 @@
               <h2>WhatsApp da Barbearia</h2>
               <span id="wa-status-badge" class="badge badge-cancelado">Desconectado</span>
             </div>
-            <p class="muted">Conecte o número da barbearia via Evolution API para ativar o agendamento automático.</p>
-            <div class="ag-actions mt-16">
-              <button type="button" id="btn-wa-conectar" class="btn btn-primary btn-sm">Gerar QR Code</button>
-              <button type="button" id="btn-wa-status" class="btn btn-ghost btn-sm">↻ Status</button>
-              <button type="button" id="btn-wa-desconectar" class="btn btn-danger btn-sm">Desconectar</button>
-            </div>
-            <div id="wa-qr-box" class="hidden mt-16" style="text-align:center;">
-              <img id="wa-qr-img" alt="QR Code WhatsApp" style="max-width:240px;border-radius:12px;background:#fff;padding:8px;" />
-              <p class="muted mt-8">Abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho.</p>
-            </div>
+            <p id="wa-provider-desc" class="muted">Escolha o provedor desta barbearia (Evolution API ou Meta Cloud API oficial).</p>
+
             <div class="field mt-16">
+              <label for="wa-provider">Provedor WhatsApp</label>
+              <select id="wa-provider">
+                <option value="evolution">Evolution API (QR Code)</option>
+                <option value="meta">Meta Cloud API (Oficial)</option>
+              </select>
+            </div>
+
+            <div id="wa-box-evolution" class="mt-16">
+              <div class="ag-actions">
+                <button type="button" id="btn-wa-conectar" class="btn btn-primary btn-sm">Gerar QR Code</button>
+                <button type="button" id="btn-wa-status" class="btn btn-ghost btn-sm">↻ Status</button>
+                <button type="button" id="btn-wa-desconectar" class="btn btn-danger btn-sm">Desconectar</button>
+              </div>
+              <div id="wa-qr-box" class="hidden mt-16" style="text-align:center;">
+                <img id="wa-qr-img" alt="QR Code WhatsApp" style="max-width:240px;border-radius:12px;background:#fff;padding:8px;" />
+                <p class="muted mt-8">Abra o WhatsApp &gt; Aparelhos conectados &gt; Conectar aparelho.</p>
+              </div>
+            </div>
+
+            <div id="wa-box-meta" class="hidden form-stack mt-16">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="wa-meta-phone-id">Phone Number ID (Meta)</label>
+                  <input id="wa-meta-phone-id" type="text" placeholder="Ex.: 123456789012345" />
+                </div>
+                <div class="field">
+                  <label for="wa-meta-waba-id">WABA ID (opcional)</label>
+                  <input id="wa-meta-waba-id" type="text" placeholder="Ex.: 987654321098765" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="wa-meta-token">Access Token permanente <small id="wa-meta-token-hint" class="muted"></small></label>
+                <input id="wa-meta-token" type="password" autocomplete="new-password" placeholder="Cole o token EAAG... (deixe vazio para manter o atual)" />
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="wa-meta-template">Template de lembrete (opcional)</label>
+                  <input id="wa-meta-template" type="text" placeholder="Ex.: lembrete_agendamento" />
+                </div>
+                <div class="field">
+                  <label for="wa-meta-idioma">Idioma do template</label>
+                  <input id="wa-meta-idioma" type="text" value="pt_BR" placeholder="pt_BR" />
+                </div>
+              </div>
+              <p class="muted" style="font-size:0.8rem;">Webhook Meta: <code id="wa-meta-webhook-url">/webhook/meta</code></p>
+              <div class="ag-actions">
+                <button type="button" id="btn-wa-testar-meta" class="btn btn-primary btn-sm">Validar Conexão Meta</button>
+                <button type="button" id="btn-wa-status-meta" class="btn btn-ghost btn-sm">↻ Status</button>
+              </div>
+            </div>
+
+            <div class="mt-16">
+              <button type="button" id="btn-wa-salvar-provedor" class="btn btn-primary btn-sm">Salvar Provedor</button>
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+
+            <div class="field">
               <label for="wa-prompt">Regras extras do atendente IA (opcional)</label>
               <input id="wa-prompt" type="text" placeholder="Ex.: Aceitamos Pix e cartão. Estacionamento grátis na porta." />
             </div>
             <div class="mt-8">
               <button type="button" id="btn-salvar-prompt" class="btn btn-ghost btn-sm">Salvar Regras</button>
+            </div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+
+            <div class="field">
+              <label for="wa-tel-humano">Controle de Atendimento Humano (pausar/retomar IA)</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input id="wa-tel-humano" type="tel" placeholder="Ex.: 5531999990001" style="flex:1;min-width:160px;" />
+                <button type="button" id="btn-wa-pausar" class="btn btn-ghost btn-sm">Pausar IA</button>
+                <button type="button" id="btn-wa-retomar" class="btn btn-primary btn-sm">Retomar IA</button>
+              </div>
             </div>
           </div>
 

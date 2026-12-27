@@ -52,7 +52,12 @@ class EvolutionClient:
                 return {"existe": False, "estado": "nao_criada", "conectado": False}
             raise
 
-    async def criar_instancia(self, instancia: str, webhook_url: Optional[str] = None) -> dict:
+    async def criar_instancia(
+        self,
+        instancia: str,
+        webhook_url: Optional[str] = None,
+        webhook_secret: Optional[str] = None,
+    ) -> dict:
         payload: dict[str, Any] = {
             "instanceName": instancia,
             "integration": "WHATSAPP-BAILEYS",
@@ -60,24 +65,33 @@ class EvolutionClient:
             "groupsIgnore": True,
         }
         if webhook_url:
-            payload["webhook"] = {
+            webhook_cfg: dict[str, Any] = {
                 "url": webhook_url,
                 "byEvents": False,
                 "base64": False,
                 "events": ["MESSAGES_UPSERT"],
             }
+            if webhook_secret:
+                webhook_cfg["headers"] = {"X-Webhook-Secret": webhook_secret}
+            payload["webhook"] = webhook_cfg
         return await self._request("POST", "/instance/create", payload)
 
-    async def configurar_webhook(self, instancia: str, webhook_url: str) -> dict:
-        payload = {
-            "webhook": {
-                "enabled": True,
-                "url": webhook_url,
-                "webhookByEvents": False,
-                "webhookBase64": False,
-                "events": ["MESSAGES_UPSERT"],
-            }
+    async def configurar_webhook(
+        self,
+        instancia: str,
+        webhook_url: str,
+        webhook_secret: Optional[str] = None,
+    ) -> dict:
+        webhook_cfg: dict[str, Any] = {
+            "enabled": True,
+            "url": webhook_url,
+            "webhookByEvents": False,
+            "webhookBase64": False,
+            "events": ["MESSAGES_UPSERT"],
         }
+        if webhook_secret:
+            webhook_cfg["headers"] = {"X-Webhook-Secret": webhook_secret}
+        payload = {"webhook": webhook_cfg}
         return await self._request("POST", f"/webhook/set/{instancia}", payload)
 
     async def obter_qrcode(self, instancia: str) -> dict:

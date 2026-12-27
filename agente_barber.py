@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 
 import agenda_service
 from gemini_resiliente import ErroGeminiIndisponivel, criar_client_gemini, executar_com_retry_e_fallback
-from notificacoes_service import notificar_cancelamento_por_agendamento
+from notificacoes_service import (
+    notificar_cancelamento_por_agendamento,
+    notificar_transferencia_humano,
+)
 from agenda_service import ErroAgenda, agora_local, normalizar_telefone
 from models import Agendamento, Barbearia, Barbeiro, Cliente, Servico
 
@@ -48,12 +51,9 @@ _MEMORIA_HIST: dict[str, list[dict]] = {}
 
 
 def _get_redis() -> Optional[redis.Redis]:
-    try:
-        r = redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1.5)
-        r.ping()
-        return r
-    except Exception:
-        return None
+    from redis_client import get_redis
+
+    return get_redis()
 
 
 def _chave_hist(barbearia_id: int, telefone: str) -> str:
@@ -129,6 +129,8 @@ REGRAS DE ATENDIMENTO NO WHATSAPP:
 - NUNCA invente serviços, preços, barbeiros ou horários livres. Sempre use as ferramentas.
 - Para consultar, remarcar ou cancelar horários existentes, chame primeiro consultar_meus_agendamentos e peça confirmação antes de cancelar ou alterar.
 - Evite excesso de asteriscos e listas gigantes; mostre horários de forma limpa (ex.: 09:00, 09:30, 10:00).
+- IMAGENS ENVIADAS PELO CLIENTE: quando a mensagem trouxer `[Imagem enviada pelo cliente: ...]`, use essa descrição naturalmente (ex.: referência de corte ou dúvida visual) para orientar o cliente e ajudá-lo a agendar.
+- TRANSFERÊNCIA PARA HUMANO: se o cliente pedir explicitamente para falar com um atendente/barbeiro/dono, fizer uma reclamação sensível ou tiver uma solicitação fora do escopo de agendamento (como parceria, compra de produto ou exceção de preço), chame a ferramenta `solicitar_atendimento_humano` informando o motivo e um breve resumo, e avise o cliente de forma educada que a equipe foi acionada e continuará o atendimento por aqui.
 {extra}"""
 
 
@@ -136,6 +138,9 @@ def _criar_ferramentas(
     db: Session,
     barbearia_id: int,
     telefone_limpo: str,
+    barbearia: Optional[Barbearia] = None,
+    telefone_whatsapp: Optional[str] = None,
+    nome_contato: Optional[str] = None,
 ):
     def listar_servicos_e_barbeiros() -> dict:
         """Retorna todos os serviços (id, nome, duração e preço) e barbeiros ativos da barbearia."""
@@ -345,6 +350,49 @@ def _criar_ferramentas(
         except ErroAgenda as e:
             return {"ok": False, "erro": e.mensagem}
 
+    def solicitar_atendimento_humano(motivo: str, resumo: str = "") -> dict:
+        """Transfere a conversa para um atendente humano, pausa a IA para este cliente e notifica a barbearia."""
+        from whatsapp_service import ativar_pausa_humana
+
+        tel_alvo = (telefone_whatsapp or telefone_limpo or "").strip()
+        if tel_alvo:
+            ativar_pausa_humana(barbearia_id, tel_alvo)
+        if telefone_limpo and telefone_limpo != tel_alvo:
+            ativar_pausa_humana(barbearia_id, telefone_limpo)
+
+        barb_obj = barbearia or db.get(Barbearia, barbearia_id)
+        cliente_obj = (
+            db.query(Cliente)
+            .filter_by(barbearia_id=barbearia_id, telefone=telefone_limpo)
+            .first()
+        )
+        nome_exibicao = (
+            (cliente_obj.nome if cliente_obj and cliente_obj.nome else None)
+            or nome_contato
+            or "Cliente"
+        )
+
+        notif_id = None
+        if barb_obj:
+            try:
+                notif = notificar_transferencia_humano(
+                    barbearia=barb_obj,
+                    telefone_cliente=tel_alvo or telefone_limpo,
+                    nome_cliente=nome_exibicao,
+                    motivo=motivo,
+                    resumo=resumo,
+                )
+                notif_id = notif.get("id")
+            except Exception as notif_exc:
+                print(f"[NOTIF] Erro ao registrar transferência para humano: {notif_exc}")
+
+        return {
+            "ok": True,
+            "pausa_ativada": True,
+            "notificacao_id": notif_id,
+            "mensagem": "Atendimento humano acionado e IA pausada para este cliente.",
+        }
+
     return [
         listar_servicos_e_barbeiros,
         consultar_horarios_livres,
@@ -352,6 +400,7 @@ def _criar_ferramentas(
         consultar_meus_agendamentos,
         reagendar_meu_agendamento,
         cancelar_meu_agendamento,
+        solicitar_atendimento_humano,
     ]
 
 
@@ -384,7 +433,14 @@ def processar_mensagem_agente(
         if item.get("text")
     ]
 
-    tools = _criar_ferramentas(db, barbearia.id, tel_limpo)
+    tools = _criar_ferramentas(
+        db,
+        barbearia.id,
+        tel_limpo,
+        barbearia=barbearia,
+        telefone_whatsapp=telefone,
+        nome_contato=nome_contato,
+    )
     client = criar_client_gemini(api_key=api_key)
     system_instruction = _montar_system_prompt(barbearia, cliente_cadastrado)
     msg_limpa = mensagem.strip()

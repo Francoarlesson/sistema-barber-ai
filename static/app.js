@@ -774,6 +774,21 @@ iniciarSessao();
 
 
 // ---------- FASE 4: WHATSAPP & SIMULADOR IA ----------
+function atualizarVisibilidadeProvedorWA() {
+  const prov = $("wa-provider")?.value || "evolution";
+  const isMeta = prov === "meta";
+  $("wa-box-evolution")?.classList.toggle("hidden", isMeta);
+  $("wa-box-meta")?.classList.toggle("hidden", !isMeta);
+  const desc = $("wa-provider-desc");
+  if (desc) {
+    desc.textContent = isMeta
+      ? "Integração oficial via Meta WhatsApp Cloud API (token criptografado no servidor)."
+      : "Conecte o número da barbearia via Evolution API (QR Code) para ativar o agendamento automático.";
+  }
+}
+
+$("wa-provider")?.addEventListener("change", atualizarVisibilidadeProvedorWA);
+
 async function carregarStatusWhatsApp() {
   if (state.usuario?.perfil === "barbeiro") return;
   const badge = $("wa-status-badge");
@@ -781,10 +796,34 @@ async function carregarStatusWhatsApp() {
   try {
     const st = await apiFetch("/whatsapp/status");
     $("wa-prompt").value = st.prompt_sistema || "";
+
+    const cfg = st.provedor_config || {};
+    if ($("wa-provider") && cfg.whatsapp_provider) {
+      $("wa-provider").value = cfg.whatsapp_provider;
+    }
+    if ($("wa-meta-phone-id")) $("wa-meta-phone-id").value = cfg.meta_phone_number_id || "";
+    if ($("wa-meta-waba-id")) $("wa-meta-waba-id").value = cfg.meta_waba_id || "";
+    if ($("wa-meta-template")) $("wa-meta-template").value = cfg.meta_template_lembrete || "";
+    if ($("wa-meta-idioma")) $("wa-meta-idioma").value = cfg.meta_template_idioma || "pt_BR";
+    if ($("wa-meta-webhook-url") && cfg.meta_webhook_url) {
+      $("wa-meta-webhook-url").textContent = cfg.meta_webhook_url;
+    }
+    if ($("wa-meta-token")) $("wa-meta-token").value = "";
+    if ($("wa-meta-token-hint")) {
+      $("wa-meta-token-hint").textContent = cfg.meta_token_configurado
+        ? `(salvo: ${cfg.meta_token_mascarado || "****"})`
+        : "(não configurado)";
+    }
+
+    atualizarVisibilidadeProvedorWA();
+
     if (st.conectado) {
-      badge.textContent = "Conectado";
+      const sufixo = st.provider === "meta"
+        ? ` (Meta${st.display_phone_number ? " · " + st.display_phone_number : ""})`
+        : " (Evolution)";
+      badge.textContent = "Conectado" + sufixo;
       badge.className = "badge badge-concluido";
-      $("wa-qr-box").classList.add("hidden");
+      $("wa-qr-box")?.classList.add("hidden");
     } else {
       badge.textContent = st.estado || "Desconectado";
       badge.className = "badge badge-cancelado";
@@ -796,6 +835,42 @@ async function carregarStatusWhatsApp() {
 }
 
 $("btn-wa-status")?.addEventListener("click", carregarStatusWhatsApp);
+$("btn-wa-status-meta")?.addEventListener("click", carregarStatusWhatsApp);
+
+$("btn-wa-salvar-provedor")?.addEventListener("click", async () => {
+  try {
+    const prov = $("wa-provider")?.value || "evolution";
+    const body = {
+      whatsapp_provider: prov,
+      meta_phone_number_id: $("wa-meta-phone-id")?.value.trim() || null,
+      meta_waba_id: $("wa-meta-waba-id")?.value.trim() || null,
+      meta_template_lembrete: $("wa-meta-template")?.value.trim() || null,
+      meta_template_idioma: $("wa-meta-idioma")?.value.trim() || "pt_BR",
+    };
+    const tokenNovo = $("wa-meta-token")?.value.trim();
+    if (tokenNovo) {
+      body.meta_access_token = tokenNovo;
+    }
+    await apiFetch("/whatsapp/provedor", { method: "PUT", body });
+    showToast(`Provedor salvo (${prov === "meta" ? "Meta Cloud API" : "Evolution API"}).`);
+    await carregarStatusWhatsApp();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-wa-testar-meta")?.addEventListener("click", async () => {
+  try {
+    showToast("Validando credenciais na Meta Cloud API...");
+    const resp = await apiFetch("/whatsapp/conectar", { method: "POST" });
+    if (resp.conectado) {
+      showToast(`Meta conectada: ${resp.verified_name || resp.display_phone_number || "OK"}`);
+    }
+    await carregarStatusWhatsApp();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
 
 $("btn-wa-conectar")?.addEventListener("click", async () => {
   try {
@@ -824,7 +899,7 @@ $("btn-wa-conectar")?.addEventListener("click", async () => {
 $("btn-wa-desconectar")?.addEventListener("click", async () => {
   try {
     await apiFetch("/whatsapp/desconectar", { method: "DELETE" });
-    $("wa-qr-box").classList.add("hidden");
+    $("wa-qr-box")?.classList.add("hidden");
     showToast("WhatsApp desconectado.");
     await carregarStatusWhatsApp();
   } catch (err) {
@@ -839,6 +914,28 @@ $("btn-salvar-prompt")?.addEventListener("click", async () => {
       body: { prompt_sistema: $("wa-prompt").value },
     });
     showToast("Regras do atendente IA salvas.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-wa-pausar")?.addEventListener("click", async () => {
+  const tel = $("wa-tel-humano")?.value.trim();
+  if (!tel) return showToast("Informe o telefone do cliente para pausar a IA.", true);
+  try {
+    await apiFetch("/whatsapp/pausar", { method: "POST", body: { telefone: tel, minutos: 30 } });
+    showToast(`IA pausada por 30 min para ${tel}.`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("btn-wa-retomar")?.addEventListener("click", async () => {
+  const tel = $("wa-tel-humano")?.value.trim();
+  if (!tel) return showToast("Informe o telefone do cliente para retomar a IA.", true);
+  try {
+    await apiFetch("/whatsapp/retomar", { method: "POST", body: { telefone: tel } });
+    showToast(`IA retomada para ${tel}.`);
   } catch (err) {
     showToast(err.message, true);
   }

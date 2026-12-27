@@ -11,3 +11,4 @@ httpx
 redis
 apscheduler
 tzdata
+cryptography

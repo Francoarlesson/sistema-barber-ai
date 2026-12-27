@@ -180,6 +180,8 @@ def listar_barbearias_superadmin(
                 "telefone": b.telefone,
                 "endereco": b.endereco,
                 "ativa": bool(b.ativa),
+                "whatsapp_provider": getattr(b, "whatsapp_provider", "evolution") or "evolution",
+                "meta_phone_number_id": getattr(b, "meta_phone_number_id", None),
                 "evolution_instance": b.evolution_instance or b.slug,
                 "dono_nome": dono.nome if dono else None,
                 "dono_email": dono.email if dono else None,
@@ -244,6 +246,7 @@ async def excluir_barbearia(
         )
 
     nome_barbearia = barbearia.nome
+    provider_real = (getattr(barbearia, "whatsapp_provider", "evolution") or "evolution").strip().lower()
     instancia = (barbearia.evolution_instance or slug_real).strip()
 
     # Protege contas superadmin caso alguma esteja apontando para esta barbearia
@@ -271,7 +274,7 @@ async def excluir_barbearia(
         redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/1")
         r = redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=1.5)
         padroes = [f"*:{barbearia_id}:*", f"*:{barbearia_id}", f"*_{barbearia_id}_*"]
-        if instancia:
+        if provider_real == "evolution" and instancia:
             padroes.append(f"*:{instancia}:*")
         chaves = set()
         for padrao in padroes:

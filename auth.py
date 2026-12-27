@@ -10,10 +10,16 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Usuario
+from security_utils import is_production
 
 load_dotenv()
 
-JWT_SECRET = os.getenv("JWT_SECRET", "chave-dev-insegura")
+JWT_SECRET = os.getenv("JWT_SECRET", "").strip()
+if not JWT_SECRET or JWT_SECRET == "chave-dev-insegura" or len(JWT_SECRET) < 32:
+    if is_production():
+        raise RuntimeError("JWT_SECRET ausente ou fraco em produção (mínimo 32 caracteres).")
+    if not JWT_SECRET:
+        JWT_SECRET = "chave-dev-local-nao-usar-em-producao-32bytes"
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "24"))
 

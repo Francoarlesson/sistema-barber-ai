@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -8,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import agenda_service
@@ -16,6 +18,12 @@ from auth import criar_token, exigir_perfis, gerar_hash_senha, get_usuario_atual
 from database import get_db, init_db
 from lembretes_service import iniciar_agendador_lembretes, parar_agendador_lembretes
 from models import Barbearia, Barbeiro, EXPEDIENTE_PADRAO, Servico, Usuario
+from security_utils import (
+    is_production,
+    limpar_falhas_login,
+    login_esta_bloqueado,
+    registrar_falha_login,
+)
 
 
 @asynccontextmanager
@@ -28,14 +36,36 @@ async def lifespan(_: FastAPI):
         parar_agendador_lembretes()
 
 
-app = FastAPI(title="Sistema Barber AI", version="0.2.0", lifespan=lifespan)
+_docs_ativos = os.getenv(
+    "DOCS_ENABLED", "false" if is_production() else "true"
+).strip().lower() in {"1", "true", "sim", "yes"}
+
+app = FastAPI(
+    title="Sistema Barber AI",
+    version="0.2.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs_ativos else None,
+    redoc_url="/redoc" if _docs_ativos else None,
+    openapi_url="/openapi.json" if _docs_ativos else None,
+)
+
+
+def _origens_cors() -> list[str]:
+    bruto = os.getenv("CORS_ORIGINS", "").strip()
+    if bruto:
+        return [o.strip().rstrip("/") for o in bruto.split(",") if o.strip()]
+    dominio = os.getenv("BARBER_DOMAIN", "").strip()
+    if dominio and dominio != "localhost":
+        return [f"https://{dominio}"]
+    return ["http://localhost:8001", "http://127.0.0.1:8001", "http://localhost:3000"]
+
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origens_cors(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -145,19 +175,38 @@ class BloqueioCreate(BaseModel):
 
 
 # ---------- Health & Auth ----------
+def _ip_cliente(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @app.get("/health")
 def health(db: Session = Depends(get_db)):
-    total_barbearias = db.query(Barbearia).count()
-    return {"status": "online", "sistema": "sistema-barber-ai", "barbearias": total_barbearias}
+    db.execute(text("SELECT 1"))
+    return {"status": "online", "sistema": "sistema-barber-ai"}
 
 
 @app.post("/auth/login")
-def login(body: LoginInput, db: Session = Depends(get_db)):
+def login(body: LoginInput, request: Request, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
+    ip = _ip_cliente(request)
+
+    bloqueado, retry_after = login_esta_bloqueado(ip, email)
+    if bloqueado:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Muitas tentativas de login. Tente novamente em {max(1, retry_after // 60)} minuto(s).",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     usuario = db.query(Usuario).filter(Usuario.email == email, Usuario.ativo.is_(True)).first()
     if not usuario or not verificar_senha(body.senha, usuario.senha_hash):
+        registrar_falha_login(ip, email)
         raise HTTPException(401, "E-mail ou senha inválidos.")
 
+    limpar_falhas_login(ip, email)
     return {
         "access_token": criar_token(usuario),
         "token_type": "bearer",
