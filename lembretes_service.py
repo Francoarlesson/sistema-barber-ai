@@ -27,12 +27,9 @@ _scheduler: Optional[AsyncIOScheduler] = None
 
 
 def _get_redis() -> Optional[redis.Redis]:
-    try:
-        r = redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1.5)
-        r.ping()
-        return r
-    except Exception:
-        return None
+    from redis_client import get_redis
+
+    return get_redis()
 
 
 def _adquirir_trava(agendamento_id: int) -> bool:
@@ -40,6 +37,14 @@ def _adquirir_trava(agendamento_id: int) -> bool:
     if not r:
         return True
     return bool(r.set(f"barber:lock:lembrete:{agendamento_id}", "1", nx=True, ex=600))
+
+
+def _adquirir_trava_ciclo() -> bool:
+    r = _get_redis()
+    if not r:
+        return True
+    ttl = max(30, min(LEMBRETE_INTERVALO_MINUTOS * 60 - 5, 240))
+    return bool(r.set("barber:lock:ciclo_lembretes", "1", nx=True, ex=ttl))
 
 
 def _formatar_destino_whatsapp(telefone: Optional[str]) -> Optional[str]:
@@ -131,6 +136,10 @@ async def executar_ciclo_lembretes(
     barbearia_id: Optional[int] = None,
     dry_run: bool = False,
 ) -> dict:
+    # Em modo multi-worker, apenas 1 worker executa o ciclo automático por janela
+    if not dry_run and barbearia_id is None and not _adquirir_trava_ciclo():
+        return {"dry_run": False, "encontrados": 0, "enviados": 0, "erros": [], "pulado_por_trava": True}
+
     pendentes = listar_lembretes_pendentes(
         antecedencia_minutos=antecedencia_minutos,
         barbearia_id=barbearia_id,

@@ -51,12 +51,9 @@ _MEMORIA_HIST: dict[str, list[dict]] = {}
 
 
 def _get_redis() -> Optional[redis.Redis]:
-    try:
-        r = redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1.5)
-        r.ping()
-        return r
-    except Exception:
-        return None
+    from redis_client import get_redis
+
+    return get_redis()
 
 
 def _chave_hist(barbearia_id: int, telefone: str) -> str:

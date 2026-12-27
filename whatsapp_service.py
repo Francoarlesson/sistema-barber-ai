@@ -1,4 +1,5 @@
 import asyncio
+from weakref import WeakKeyDictionary
 import os
 import time
 from typing import Any, Optional
@@ -44,6 +45,17 @@ AVISO_FORA_EXPEDIENTE_ATIVO = os.getenv("AVISO_FORA_EXPEDIENTE_ATIVO", "true").s
 }
 COOLDOWN_AVISO_FECHADO_HORAS = int(os.getenv("COOLDOWN_AVISO_FECHADO_HORAS", "6"))
 DEDUP_WAMID_SEGUNDOS = int(os.getenv("DEDUP_WAMID_SEGUNDOS", "600"))
+MAX_CONCORRENCIA_IA = int(os.getenv("MAX_CONCORRENCIA_IA", "12"))
+_SEMAFOROS_IA: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _obter_semaforo_ia() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _SEMAFOROS_IA.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, MAX_CONCORRENCIA_IA))
+        _SEMAFOROS_IA[loop] = sem
+    return sem
 
 _MEM_BUFFER: dict[str, list[str]] = {}
 _MEM_TOKEN: dict[str, str] = {}
@@ -55,12 +67,9 @@ _MEM_WAMIDS: dict[str, float] = {}
 
 
 def _get_redis() -> Optional[redis.Redis]:
-    try:
-        r = redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=1.5)
-        r.ping()
-        return r
-    except Exception:
-        return None
+    from redis_client import get_redis
+
+    return get_redis()
 
 
 def _chave_pausa(barbearia_id: int, telefone: str) -> str:
@@ -326,7 +335,8 @@ async def _aguardar_e_responder(
             return resposta_ia
 
     try:
-        resposta = await asyncio.to_thread(_executar_ia)
+        async with _obter_semaforo_ia():
+            resposta = await asyncio.to_thread(_executar_ia)
     except Exception as exc:
         print(f"[BARBER-IA] Erro ao responder {telefone}: {exc}")
         return

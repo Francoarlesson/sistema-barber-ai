@@ -81,6 +81,14 @@ def init_db() -> None:
                 CREATE UNIQUE INDEX IF NOT EXISTS ix_barbearias_meta_phone_number_id
                     ON barbearias (meta_phone_number_id)
                     WHERE meta_phone_number_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS ix_agendamentos_tenant_status_inicio
+                    ON agendamentos (barbearia_id, status, inicio_em);
+                CREATE INDEX IF NOT EXISTS ix_agendamentos_lembretes_pendentes
+                    ON agendamentos (barbearia_id, status, lembrete_enviado, inicio_em);
+                CREATE INDEX IF NOT EXISTS ix_barbeiros_tenant_ativo
+                    ON barbeiros (barbearia_id, ativo);
+                CREATE INDEX IF NOT EXISTS ix_servicos_tenant_ativo
+                    ON servicos (barbearia_id, ativo);
                 """
             )
         )
