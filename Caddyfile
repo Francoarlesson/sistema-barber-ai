@@ -1,9 +1,35 @@
 {$BARBER_DOMAIN:localhost} {
     encode gzip
+
+    request_body {
+        max_size 10MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Webhook da Evolution trafega apenas na rede interna Docker; bloqueia acesso público.
+    # (/webhook/meta continua liberado para a Meta Cloud API na Fase 3)
+    @evolution_webhook path /webhook/whatsapp /webhook/whatsapp/*
+    respond @evolution_webhook 403
+
     reverse_proxy barber-api:8001
 }
 
 {$RAG_DOMAIN:localhost:8502} {
     encode gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
     reverse_proxy agente_streamlit:8501
 }
