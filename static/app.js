@@ -226,9 +226,16 @@ function renderSelectsOperacionais() {
 }
 
 // ---------- AGENDA ----------
-async function carregarAgenda() {
+let _carregandoAgenda = false;
+let _ultimaAssinaturaAgenda = null;
+
+async function carregarAgenda(opcoes = {}) {
+  const { silencioso = false } = opcoes;
+  if (silencioso && _carregandoAgenda) return;
+
   const data = state.dataAtual;
   const qBarb = state.filtroBarbeiroId ? `&barbeiro_id=${state.filtroBarbeiroId}` : "";
+  _carregandoAgenda = true;
 
   try {
     const [agenda, bloqueios] = await Promise.all([
@@ -236,19 +243,41 @@ async function carregarAgenda() {
       apiFetch(`/bloqueios?data=${data}${qBarb}`),
     ]);
 
-    const r = agenda.resumo;
-    $("kpi-confirmados").textContent = r.confirmados;
-    $("kpi-concluidos").textContent = r.concluidos;
-    $("kpi-previsto").textContent = formatarMoeda(r.faturamento_previsto);
-    $("kpi-faturado").textContent = formatarMoeda(r.faturamento_concluido);
+    const assinatura = JSON.stringify({ data, qBarb, agenda, bloqueios });
+    const mudou = assinatura !== _ultimaAssinaturaAgenda;
+    const modalAberto = !$("modal-agendamento")?.classList.contains("hidden");
 
-    renderListaAgendamentos(agenda.itens);
-    renderBloqueiosResumo(bloqueios);
-    carregarPendenciasAgenda();
-    carregarNotificacoesPainel(false);
-    atualizarAvisoConfiguracaoInicial();
+    if (!silencioso || (mudou && !modalAberto)) {
+      _ultimaAssinaturaAgenda = assinatura;
+      const r = agenda.resumo;
+      $("kpi-confirmados").textContent = r.confirmados;
+      $("kpi-concluidos").textContent = r.concluidos;
+      $("kpi-previsto").textContent = formatarMoeda(r.faturamento_previsto);
+      $("kpi-faturado").textContent = formatarMoeda(r.faturamento_concluido);
+
+      renderListaAgendamentos(agenda.itens);
+      renderBloqueiosResumo(bloqueios);
+    }
+
+    if (data === hojeLocalISO() && (!state.filtroBarbeiroId || state.usuario?.perfil === "barbeiro")) {
+      if (typeof processarAgendamentosHoje === "function") {
+        processarAgendamentosHoje(agenda.itens || [], silencioso);
+      }
+    }
+
+    if (!silencioso) {
+      carregarPendenciasAgenda();
+      carregarNotificacoesPainel(false);
+      atualizarAvisoConfiguracaoInicial();
+    } else if (mudou) {
+      carregarPendenciasAgenda();
+    }
   } catch (err) {
-    showToast(err.message, true);
+    if (!silencioso) {
+      showToast(err.message, true);
+    }
+  } finally {
+    _carregandoAgenda = false;
   }
 }
 
@@ -629,7 +658,7 @@ $("form-agendamento").addEventListener("submit", async (e) => {
   }
 
   try {
-    await apiFetch("/agendamentos", {
+    const criado = await apiFetch("/agendamentos", {
       method: "POST",
       body: {
         barbeiro_id: Number($("ag-barbeiro").value),
@@ -642,6 +671,9 @@ $("form-agendamento").addEventListener("submit", async (e) => {
         ignorar_expediente: manual,
       },
     });
+    if (typeof registrarAgendamentoLocal === "function") {
+      registrarAgendamentoLocal(criado?.id || criado?.agendamento?.id);
+    }
     fecharModalAgendamento();
     state.dataAtual = $("ag-data").value;
     $("agenda-data").value = state.dataAtual;
@@ -1674,8 +1706,230 @@ $("btn-notif-limpar-todas")?.addEventListener("click", async () => {
   }
 });
 
-setInterval(() => {
-  if (!document.hidden && state.usuario) {
+// ---------- ATUALIZACAO AUTOMATICA + ALERTA SOM E VOZ (HOJE) ----------
+const ALERTA_VOZ_STORAGE_KEY = "barber_alerta_voz_ativo";
+const INTERVALO_POLLING_MS = 15000;
+
+let _alertaVozAtivo = localStorage.getItem(ALERTA_VOZ_STORAGE_KEY) !== "off";
+let _audioCtx = null;
+let _escopoHojeAtual = "";
+let _idsHojeConhecidos = new Set();
+let _hojeInicializado = false;
+let _suprimirAlertaAte = 0;
+let _cicloPolling = 0;
+
+function atualizarBotaoAlertaVoz() {
+  const btn = $("btn-alerta-voz");
+  if (!btn) return;
+  if (_alertaVozAtivo) {
+    btn.textContent = "🔔 Som + Voz: ON";
+    btn.style.borderColor = "var(--amber, #f59e0b)";
+    btn.style.color = "var(--amber, #f59e0b)";
+  } else {
+    btn.textContent = "🔇 Som + Voz: OFF";
+    btn.style.borderColor = "";
+    btn.style.color = "";
+  }
+}
+
+function destravarAudioNavegador() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!_audioCtx) _audioCtx = new AudioCtx();
+    if (_audioCtx.state === "suspended") {
+      _audioCtx.resume().catch(() => {});
+    }
+  } catch {
+    // Ignora navegadores sem Web Audio API
+  }
+}
+
+function tocarPlim() {
+  try {
+    destravarAudioNavegador();
+    if (!_audioCtx) return;
+
+    const agora = _audioCtx.currentTime;
+    const notas = [
+      { freq: 880, inicio: 0, duracao: 0.22 },    // La 5
+      { freq: 1318.5, inicio: 0.14, duracao: 0.42 }, // Mi 6 ("plim")
+    ];
+
+    for (const n of notas) {
+      const osc = _audioCtx.createOscillator();
+      const gain = _audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(n.freq, agora + n.inicio);
+
+      gain.gain.setValueAtTime(0.0001, agora + n.inicio);
+      gain.gain.exponentialRampToValueAtTime(0.24, agora + n.inicio + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, agora + n.inicio + n.duracao);
+
+      osc.connect(gain);
+      gain.connect(_audioCtx.destination);
+      osc.start(agora + n.inicio);
+      osc.stop(agora + n.inicio + n.duracao + 0.02);
+    }
+  } catch {
+    // Bloqueio de autoplay antes do primeiro clique na pagina
+  }
+}
+
+function formatarHoraFalada(horaStr) {
+  const [hStr, mStr] = String(horaStr || "").split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h)) return horaStr || "";
+  const sufixoHora = h === 1 ? "1 hora" : `${h} horas`;
+  if (!m) return sufixoHora;
+  return `${sufixoHora} e ${m}`;
+}
+
+function falarTextoPTBR(texto) {
+  try {
+    if (!("speechSynthesis" in window)) return;
+    const synth = window.speechSynthesis;
+    const utter = new SpeechSynthesisUtterance(texto);
+    utter.lang = "pt-BR";
+    utter.rate = 1.02;
+    utter.pitch = 1.0;
+    utter.volume = 1.0;
+
+    const vozes = synth.getVoices ? synth.getVoices() : [];
+    const vozPt =
+      vozes.find((v) => (v.lang || "").toLowerCase().startsWith("pt-br")) ||
+      vozes.find((v) => (v.lang || "").toLowerCase().startsWith("pt"));
+    if (vozPt) utter.voice = vozPt;
+
+    synth.speak(utter);
+  } catch {
+    // Navegador sem suporte a sintetizador de voz
+  }
+}
+
+function anunciarNovoAgendamentoHoje(ag) {
+  const cliente = (ag.cliente_nome || "Cliente").trim();
+  const hora = ag.hora_inicio || "";
+  const barbeiro = (ag.barbeiro_nome || "").trim();
+
+  showToast(`🔔 Novo agendamento hoje às ${hora}: ${cliente}${barbeiro ? ` (${barbeiro})` : ""}`);
+
+  if (!_alertaVozAtivo) return;
+
+  tocarPlim();
+  const horaFalada = formatarHoraFalada(hora);
+  const trechoBarbeiro =
+    barbeiro && state.usuario?.perfil !== "barbeiro" ? `, com ${barbeiro}` : "";
+  const frase = `Novo agendamento para hoje às ${horaFalada}, ${cliente}${trechoBarbeiro}.`;
+  setTimeout(() => falarTextoPTBR(frase), 480);
+}
+
+function _obterChaveEscopoHoje() {
+  return `${state.usuario?.id || ""}:${state.barbeariaId || ""}:${hojeLocalISO()}`;
+}
+
+function registrarAgendamentoLocal(id) {
+  _suprimirAlertaAte = Date.now() + 6000;
+  if (id !== undefined && id !== null) {
+    _idsHojeConhecidos.add(id);
+  }
+}
+
+function processarAgendamentosHoje(itens, permitirAlerta = false) {
+  const chaveEscopo = _obterChaveEscopoHoje();
+  if (chaveEscopo !== _escopoHojeAtual) {
+    _escopoHojeAtual = chaveEscopo;
+    _idsHojeConhecidos = new Set();
+    _hojeInicializado = false;
+  }
+
+  const novosConfirmados = [];
+  for (const ag of itens || []) {
+    if (ag.id === undefined || ag.id === null) continue;
+    const jaConhecido = _idsHojeConhecidos.has(ag.id);
+    _idsHojeConhecidos.add(ag.id);
+
+    if (
+      permitirAlerta &&
+      _hojeInicializado &&
+      !jaConhecido &&
+      ag.status === "confirmado" &&
+      Date.now() > _suprimirAlertaAte
+    ) {
+      novosConfirmados.push(ag);
+    }
+  }
+
+  _hojeInicializado = true;
+
+  if (novosConfirmados.length) {
+    novosConfirmados.forEach((ag, idx) => {
+      setTimeout(() => anunciarNovoAgendamentoHoje(ag), idx * 4500);
+    });
+  }
+}
+
+async function verificarNovosAgendamentosHoje(permitirAlerta = true) {
+  if (!state.usuario || (state.usuario.perfil === "superadmin" && !state.barbeariaId)) return;
+  try {
+    const agendaHoje = await apiFetch(`/agendamentos?data=${hojeLocalISO()}`);
+    processarAgendamentosHoje(agendaHoje?.itens || [], permitirAlerta);
+  } catch {
+    // Silencioso em falhas momentaneas de rede
+  }
+}
+
+async function cicloAtualizacaoAutomatica() {
+  if (!state.usuario || (state.usuario.perfil === "superadmin" && !state.barbeariaId)) return;
+
+  const abaAgendaAtiva = $("tab-agenda")?.classList.contains("active");
+  const vendoHojeSemFiltro =
+    abaAgendaAtiva &&
+    state.dataAtual === hojeLocalISO() &&
+    (!state.filtroBarbeiroId || state.usuario.perfil === "barbeiro");
+
+  if (abaAgendaAtiva) {
+    await carregarAgenda({ silencioso: true });
+  }
+
+  if (!vendoHojeSemFiltro) {
+    await verificarNovosAgendamentosHoje(true);
+  }
+
+  _cicloPolling += 1;
+  if (_cicloPolling % 2 === 0 && !document.hidden) {
     carregarNotificacoesPainel(true);
   }
-}, 30000);
+}
+
+$("btn-alerta-voz")?.addEventListener("click", () => {
+  _alertaVozAtivo = !_alertaVozAtivo;
+  localStorage.setItem(ALERTA_VOZ_STORAGE_KEY, _alertaVozAtivo ? "on" : "off");
+  atualizarBotaoAlertaVoz();
+
+  if (_alertaVozAtivo) {
+    destravarAudioNavegador();
+    tocarPlim();
+    setTimeout(() => falarTextoPTBR("Alertas de novos agendamentos ativados."), 480);
+    showToast("Som + voz ativados para agendamentos de hoje.");
+  } else {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    showToast("Alertas de som e voz silenciados.");
+  }
+});
+
+// Desbloqueia audio do navegador no primeiro clique em qualquer ponto do painel
+document.addEventListener("pointerdown", destravarAudioNavegador, { once: true });
+if ("speechSynthesis" in window) {
+  window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+}
+atualizarBotaoAlertaVoz();
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.usuario && $("tab-agenda")?.classList.contains("active")) {
+    carregarAgenda({ silencioso: true });
+  }
+});
+
+setInterval(cicloAtualizacaoAutomatica, INTERVALO_POLLING_MS);

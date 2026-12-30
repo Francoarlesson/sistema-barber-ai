@@ -120,8 +120,14 @@
         </div>
 
         <div class="section-header">
-          <h2>Agenda do Dia</h2>
-          <button id="btn-atualizar-agenda" class="btn btn-ghost btn-sm">↻ Atualizar</button>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2>Agenda do Dia</h2>
+            <span id="status-auto-agenda" class="muted" style="font-size:12px;">● Ao vivo (15s)</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btn-alerta-voz" class="btn btn-ghost btn-sm" title="Ativar ou silenciar som e voz para novos agendamentos de hoje">🔔 Som + Voz: ON</button>
+            <button id="btn-atualizar-agenda" class="btn btn-ghost btn-sm">↻ Atualizar</button>
+          </div>
         </div>
         <div id="lista-agendamentos" class="cards-stack"></div>
 
@@ -584,6 +590,6 @@
   <!-- TOAST DE FEEDBACK -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261229a"></script>
 </body>
 </html>
