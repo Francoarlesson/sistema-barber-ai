@@ -221,7 +221,10 @@ function renderSelectsOperacionais() {
     blSelect.disabled = true;
   } else {
     blSelect.disabled = false;
-    blSelect.innerHTML = optsBarbeiros;
+    const optTodos = state.barbeiros.length > 1
+      ? `<option value="TODOS">Todos os barbeiros (Barbearia inteira)</option>`
+      : "";
+    blSelect.innerHTML = optsBarbeiros + optTodos;
   }
 }
 
@@ -349,11 +352,14 @@ function renderBloqueiosResumo(bloqueios) {
 function cardBloqueioHTML(bl) {
   const podeRemover =
     state.usuario.perfil !== "barbeiro" || state.usuario.barbeiro_id === bl.barbeiro_id;
+  const diaInteiro = bl.hora_inicio === "00:00" && bl.hora_fim === "23:59";
+  const periodo = diaInteiro ? "Dia inteiro" : `${esc(bl.hora_inicio)} – ${esc(bl.hora_fim)}`;
+  const motivoPadrao = diaInteiro ? "Dia inteiro bloqueado" : "Horário bloqueado";
   return `
     <div class="mini-item">
       <div>
-        <strong>⛔ ${esc(bl.hora_inicio)} – ${esc(bl.hora_fim)}</strong> • ${esc(bl.barbeiro_nome)}
-        <div class="muted">${esc(bl.motivo || "Horário bloqueado")}</div>
+        <strong>⛔ ${periodo}</strong> • ${esc(bl.barbeiro_nome)}
+        <div class="muted">${esc(bl.motivo || motivoPadrao)}</div>
       </div>
       ${podeRemover ? `<button class="btn btn-danger btn-sm" onclick="deletarBloqueio(${bl.id})">Remover</button>` : ""}
     </div>`;
@@ -686,21 +692,103 @@ $("form-agendamento").addEventListener("submit", async (e) => {
 });
 
 $("bl-data").addEventListener("change", carregarBloqueiosAba);
+function atualizarCamposBloqueioDiaInteiro() {
+  const diaInteiro = Boolean($("bl-dia-inteiro")?.checked);
+  $("bl-campo-inicio")?.classList.toggle("hidden", diaInteiro);
+  $("bl-campo-fim")?.classList.toggle("hidden", diaInteiro);
+  if ($("bl-inicio")) $("bl-inicio").required = !diaInteiro;
+  if ($("bl-fim")) $("bl-fim").required = !diaInteiro;
+  if ($("bl-motivo")) {
+    $("bl-motivo").placeholder = diaInteiro
+      ? "Ex.: Folga, feriado, viagem"
+      : "Ex.: Almoço, compromisso, folga";
+  }
+}
+
+$("bl-dia-inteiro")?.addEventListener("change", atualizarCamposBloqueioDiaInteiro);
+atualizarCamposBloqueioDiaInteiro();
+
 $("form-bloqueio").addEventListener("submit", async (e) => {
   e.preventDefault();
   const data = $("bl-data").value;
+  const diaInteiro = Boolean($("bl-dia-inteiro")?.checked);
+  const horaInicio = diaInteiro ? "00:00" : $("bl-inicio").value;
+  const horaFim = diaInteiro ? "23:59" : $("bl-fim").value;
+  const inicioEm = diaInteiro ? `${data}T00:00:00` : `${data}T${horaInicio}:00`;
+  const fimEm = diaInteiro ? `${data}T23:59:59` : `${data}T${horaFim}:00`;
+  const motivo = $("bl-motivo").value.trim() || null;
+  const barbeiroSel = $("bl-barbeiro").value;
+
   try {
+    if (barbeiroSel === "TODOS") {
+      const alvos = state.barbeiros.filter((b) => b.ativo !== false);
+      if (!alvos.length) {
+        showToast("Nenhum barbeiro ativo encontrado.", true);
+        return;
+      }
+
+      const existentes = await apiFetch(`/bloqueios?data=${data}`).catch(() => []);
+      let criados = 0;
+      let jaBloqueados = 0;
+      const erros = [];
+
+      for (const b of alvos) {
+        const duplicado = (existentes || []).some(
+          (bl) =>
+            bl.barbeiro_id === b.id &&
+            ((bl.hora_inicio === "00:00" && bl.hora_fim === "23:59") ||
+              (bl.hora_inicio === horaInicio && bl.hora_fim === horaFim))
+        );
+        if (duplicado) {
+          jaBloqueados += 1;
+          continue;
+        }
+        try {
+          await apiFetch("/bloqueios", {
+            method: "POST",
+            body: {
+              barbeiro_id: b.id,
+              inicio_em: inicioEm,
+              fim_em: fimEm,
+              motivo,
+            },
+          });
+          criados += 1;
+        } catch (errBarb) {
+          erros.push(`${b.nome}: ${errBarb.message}`);
+        }
+      }
+
+      if (criados > 0) $("bl-motivo").value = "";
+
+      if (erros.length) {
+        const resumo = criados > 0 ? `Bloqueado para ${criados}. ` : "";
+        showToast(`${resumo}Pendência — ${erros.join(" | ")}`, true);
+      } else if (criados === 0 && jaBloqueados > 0) {
+        showToast("Todos os barbeiros já estavam bloqueados neste período.");
+      } else {
+        showToast(
+          diaInteiro
+            ? `Dia inteiro bloqueado para todos os barbeiros (${criados}).`
+            : `Horário bloqueado para todos os barbeiros (${criados}).`
+        );
+      }
+
+      await Promise.all([carregarBloqueiosAba(), carregarAgenda()]);
+      return;
+    }
+
     await apiFetch("/bloqueios", {
       method: "POST",
       body: {
-        barbeiro_id: Number($("bl-barbeiro").value),
-        inicio_em: `${data}T${$("bl-inicio").value}:00`,
-        fim_em: `${data}T${$("bl-fim").value}:00`,
-        motivo: $("bl-motivo").value.trim() || null,
+        barbeiro_id: Number(barbeiroSel),
+        inicio_em: inicioEm,
+        fim_em: fimEm,
+        motivo,
       },
     });
     $("bl-motivo").value = "";
-    showToast("Bloqueio salvo com sucesso.");
+    showToast(diaInteiro ? "Dia inteiro bloqueado com sucesso." : "Bloqueio salvo com sucesso.");
     await Promise.all([carregarBloqueiosAba(), carregarAgenda()]);
   } catch (err) {
     showToast(err.message, true);

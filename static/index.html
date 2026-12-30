@@ -142,8 +142,8 @@
       <!-- ABA 2: BLOQUEIOS -->
       <section id="tab-bloqueios" class="tab-panel">
         <div class="card">
-          <h2>Bloquear Horário</h2>
-          <p class="muted">Trave almoço fora de hora, saída antecipada ou folga para o robô não oferecer o horário.</p>
+          <h2>Bloquear Horário ou Dia</h2>
+          <p class="muted">Trave um horário específico, a folga de um barbeiro ou um feriado na barbearia inteira para o robô não oferecer horários.</p>
           <form id="form-bloqueio" class="form-grid mt-16">
             <div class="field">
               <label for="bl-barbeiro">Barbeiro</label>
@@ -153,11 +153,17 @@
               <label for="bl-data">Data</label>
               <input id="bl-data" type="date" required />
             </div>
-            <div class="field">
+            <div class="field field-full">
+              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;">
+                <input id="bl-dia-inteiro" type="checkbox" style="width:auto;margin:0;" />
+                <span><strong>Bloquear dia inteiro</strong> (folga ou feriado — sem precisar escolher horário)</span>
+              </label>
+            </div>
+            <div id="bl-campo-inicio" class="field">
               <label for="bl-inicio">Início</label>
               <input id="bl-inicio" type="time" value="12:00" required />
             </div>
-            <div class="field">
+            <div id="bl-campo-fim" class="field">
               <label for="bl-fim">Fim</label>
               <input id="bl-fim" type="time" value="13:00" required />
             </div>
@@ -590,6 +596,6 @@
   <!-- TOAST DE FEEDBACK -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js?v=20261229a"></script>
+  <script src="/static/app.js?v=20261229b"></script>
 </body>
 </html>
